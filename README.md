@@ -273,10 +273,11 @@ effort can never return a larger file.
 **Branches of `-x` share their dictionary.** Every branch of the search adds one entry
 per step to the dictionary it carries, so copying a whole 48 KB table for each branch
 spent four fifths of the time moving memory. Branches now share an immutable base and
-carry only what they added since they forked, folded into a new base every 64 entries,
-and the shorter candidates take their codes from the walk that found the longest match
-instead of walking again. Same bytes, measured: 7.5 times faster at `-x 16` and 9.1 at
-`-x 64`.
+carry only what they added since they forked, folded into a new base every 64 entries;
+the shorter candidates take their codes from the walk that found the longest match
+instead of walking again; pruning sorts indices rather than the states, and a state's
+last candidate takes it over instead of copying it. Against 1.0.0, measured on one
+thread: 9.9 times faster at `-x 16` over 29 files and 11.8 at `-x 64` over six.
 
 **Ties in the beam are broken by the code, not by the library.** Pruning keeps the
 cheapest states, and equally cheap states used to be left to `std::partial_sort`, which
@@ -322,7 +323,7 @@ pixel. That took the optimizer's peak from 17 to 9 bytes per pixel, 511 MB down 
   repository, so its numbers cannot be re-derived by anyone else.
 * **`-x` is usable on small frames only**: it refuses frames over 65 536 pixels, does
   not place dictionary restarts, and its cost grows with the beam. At `-x 64` a 5 KB
-  file takes 2 s; what remains is the search itself, not overhead.
+  file takes 1.3 s; what remains is the search itself, not overhead.
 * **The restart search is O(n²/alignment)**; parallelism made it practical, not cheap.
 * About 7 KB of residual on one 475-frame animation, now below the corpus noise.
 * **No deadline and no memory ceiling in the API.** A caller handed a hostile file has

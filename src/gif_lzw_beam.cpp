@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <map>
 #include <memory>
 #include <vector>
@@ -73,8 +74,9 @@ public:
 
 private:
     static constexpr uint32_t kSlots = 1u << 13;
-    static constexpr uint32_t kDeltaSlots = 128;
+    // 32 and 128 both measured slower: more rebases on one side, bigger copies on the other
     static constexpr uint32_t kDeltaMax = 64;
+    static constexpr uint32_t kDeltaSlots = 2 * kDeltaMax;
     static constexpr uint32_t kEmpty = 0xFFFFFFFFu;
 
     struct Base {
@@ -100,7 +102,9 @@ private:
     };
 
     static uint32_t slot_of(uint32_t k) { return (k * 2654435761u >> 13) & (kSlots - 1); }
-    static uint32_t delta_slot(uint32_t k) { return (k * 2654435761u) >> 25; }
+    static uint32_t delta_slot(uint32_t k) {
+        return (k * 2654435761u) >> (32 - std::bit_width(kDeltaSlots - 1));
+    }
     static uint32_t pack(int prefix, uint8_t suffix) {
         return (static_cast<uint32_t>(prefix) << 8) | suffix;
     }
@@ -132,7 +136,6 @@ struct State {
     // cost at a position says nothing about the dictionary that came with it, so the
     // greedy line is never pruned: that alone makes the search unable to lose
     bool greedy = true;
-    std::size_t arrival = 0;  // position in its bucket, to break ties
 };
 
 std::vector<std::pair<std::size_t, std::size_t>> unwind(const std::shared_ptr<const Step>& tail) {
@@ -174,6 +177,8 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
     std::map<std::size_t, std::vector<State>> frontier;
     frontier[0].push_back(std::move(start));
     std::vector<int> path;
+    std::vector<std::size_t> order_of;
+    std::vector<State> kept;
     std::shared_ptr<const Step> best_steps;
     unsigned best_bits = 0;
     bool have_best = false;
@@ -186,15 +191,18 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
         if (states.size() > beam) {
             // ties go to the latest arrival, measured smaller than the first: partial_sort breaks
             // them as it likes, and libc++ and libstdc++ broke them differently, so -x depended
-            // on the standard library
-            for (std::size_t i = 0; i < states.size(); ++i) states[i].arrival = i;
-            std::partial_sort(states.begin(), states.begin() + static_cast<long>(beam), states.end(),
-                              [](const State& a, const State& b) {
-                                  if (a.greedy != b.greedy) return a.greedy;
-                                  if (a.bits != b.bits) return a.bits < b.bits;
-                                  return a.arrival > b.arrival;
+            // on the standard library. a total order also lets indices stand for the states
+            order_of.resize(states.size());
+            for (std::size_t i = 0; i < states.size(); ++i) order_of[i] = i;
+            std::partial_sort(order_of.begin(), order_of.begin() + static_cast<long>(beam),
+                              order_of.end(), [&](std::size_t a, std::size_t b) {
+                                  if (states[a].greedy != states[b].greedy) return states[a].greedy;
+                                  if (states[a].bits != states[b].bits) return states[a].bits < states[b].bits;
+                                  return a > b;
                               });
-            states.resize(beam);
+            kept.clear();
+            for (std::size_t i = 0; i < beam; ++i) kept.push_back(std::move(states[order_of[i]]));
+            states.swap(kept);
         }
         for (State& state : states) {
             if (pos >= end) {
@@ -207,8 +215,12 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
                 continue;
             }
             const std::size_t longest = state.table.longest(order, pos, end, path);
-            for (std::size_t len = longest; len >= 1 && len + candidates > longest; --len) {
-                State next = state;
+            const std::size_t last = longest + 1 > candidates ? longest + 1 - candidates : 1;
+            const bool greedy = state.greedy;
+            const std::shared_ptr<const Step> steps = state.steps;
+            for (std::size_t len = longest; len >= last; --len) {
+                // the state is dropped right after its last candidate, so that one takes it
+                State next = len == last ? std::move(state) : state;
                 const int code = path[len - 1];
                 next.bits += static_cast<unsigned>(next.table.code_bits);
                 if (next.table.next_code < kMaxCode) {
@@ -218,8 +230,8 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
                 if (next.table.next_code > (1 << next.table.code_bits) &&
                     next.table.code_bits < kMaxCodeBits)
                     ++next.table.code_bits;
-                next.greedy = state.greedy && len == longest;
-                next.steps = std::make_shared<Step>(Step{state.steps, pos, len});
+                next.greedy = greedy && len == longest;
+                next.steps = std::make_shared<Step>(Step{steps, pos, len});
                 frontier[pos + len].push_back(std::move(next));
             }
         }
