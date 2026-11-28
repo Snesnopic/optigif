@@ -102,9 +102,10 @@ ctest --test-dir build
 ```
 
 Two targets: `optigif_core` (the library) and `optigif` (a thin CLI over it). The
-research harness under `bench/` is off by default because it links gifsicle and
-flexiGIF out of a [chisel](https://github.com/Snesnopic/chisel) checkout:
-`-DOPTIGIF_BUILD_BENCH=ON -DCHISEL_ROOT=../chisel`. The fuzz targets need a clang that
+research harness under `bench/` is off by default because it fetches and links
+gifsicle and flexiGIF as references, pinned to the commits that
+[chisel](https://github.com/Snesnopic/chisel) shipped before it switched to optigif:
+`-DOPTIGIF_BUILD_BENCH=ON`. It needs CMake 3.28, and also builds `gifdiff`. The fuzz targets need a clang that
 ships the runtime: `-DOPTIGIF_BUILD_FUZZERS=ON`, see `fuzz/README.md`.
 
 ## Usage
