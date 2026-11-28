@@ -685,7 +685,7 @@ private:
             tried.push_back(i);
         }
 
-        parallel_for(tried.size(), threads_, [&](std::size_t k, unsigned) {
+        parallel_for(options_.parallel_for, tried.size(), threads_, [&](std::size_t k, unsigned) {
             const Frame& f = stream_.frames[tried[k]];
             Trial& t = trials[tried[k]];
             std::vector<uint8_t> remapped(f.pixels.size());
