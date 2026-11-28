@@ -1,6 +1,7 @@
 #include "optigif/gif_lzw_beam.hpp"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <memory>
 #include <vector>
@@ -11,52 +12,56 @@ namespace optigif {
 using namespace detail;
 namespace {
 
-// small enough to copy per candidate, which is exactly what carrying a dictionary
-// along each branch of the search requires
-struct Table {
-    static constexpr uint32_t kSlots = 1u << 13;
-    static constexpr uint32_t kEmpty = 0xFFFFFFFFu;
-
-    std::vector<uint32_t> key = std::vector<uint32_t>(kSlots, kEmpty);
-    std::vector<uint16_t> value = std::vector<uint16_t>(kSlots, 0);
+// branches share an immutable base and carry only the entries added since they forked:
+// copying whole dictionaries was four fifths of -x, a delta costs a few hundred bytes
+class Table {
+public:
     int next_code = 0;
     int code_bits = 0;
 
-    static uint32_t slot_of(uint32_t k) { return (k * 2654435761u >> 13) & (kSlots - 1); }
-    static uint32_t pack(int prefix, uint8_t suffix) {
-        return (static_cast<uint32_t>(prefix) << 8) | suffix;
-    }
+    Table() { delta_key_.fill(kEmpty); }
 
     [[nodiscard]] int find(int prefix, uint8_t suffix) const {
         const uint32_t k = pack(prefix, suffix);
-        for (uint32_t i = slot_of(k);; i = (i + 1) & (kSlots - 1)) {
-            if (key[i] == kEmpty) return -1;
-            if (key[i] == k) return value[i];
+        for (uint32_t i = delta_slot(k);; i = (i + 1) & (kDeltaSlots - 1)) {
+            if (delta_key_[i] == kEmpty) break;
+            if (delta_key_[i] == k) return delta_value_[i];
         }
+        return base_ ? base_->find(k) : -1;
     }
 
+    // an existing key is overwritten, as a single table would: the delta shadows the base
     void insert(int prefix, uint8_t suffix, int code) {
+        if (delta_count_ == kDeltaMax) rebase();
         const uint32_t k = pack(prefix, suffix);
-        for (uint32_t i = slot_of(k);; i = (i + 1) & (kSlots - 1)) {
-            if (key[i] == kEmpty || key[i] == k) {
-                key[i] = k;
-                value[i] = static_cast<uint16_t>(code);
+        for (uint32_t i = delta_slot(k);; i = (i + 1) & (kDeltaSlots - 1)) {
+            if (delta_key_[i] == k) {
+                delta_value_[i] = static_cast<uint16_t>(code);
+                return;
+            }
+            if (delta_key_[i] == kEmpty) {
+                delta_key_[i] = k;
+                delta_value_[i] = static_cast<uint16_t>(code);
+                ++delta_count_;
                 return;
             }
         }
     }
 
-    [[nodiscard]] std::size_t longest(const PixelOrder& order, std::size_t from,
-                                      std::size_t end) const {
+    // path[k] is the code of the match of length k + 1, so every shorter candidate can
+    // take its code from here instead of walking the dictionary again
+    std::size_t longest(const PixelOrder& order, std::size_t from, std::size_t end,
+                        std::vector<int>& path) const {
+        path.clear();
         int code = order.at(from);
-        std::size_t length = 1;
-        while (from + length < end) {
-            const int child = find(code, order.at(from + length));
+        path.push_back(code);
+        while (from + path.size() < end) {
+            const int child = find(code, order.at(from + path.size()));
             if (child < 0) break;
             code = child;
-            ++length;
+            path.push_back(code);
         }
-        return length;
+        return path.size();
     }
 
     [[nodiscard]] int code_for(const PixelOrder& order, std::size_t from,
@@ -65,6 +70,54 @@ struct Table {
         for (std::size_t i = 1; i < length; ++i) code = find(code, order.at(from + i));
         return code;
     }
+
+private:
+    static constexpr uint32_t kSlots = 1u << 13;
+    static constexpr uint32_t kDeltaSlots = 128;
+    static constexpr uint32_t kDeltaMax = 64;
+    static constexpr uint32_t kEmpty = 0xFFFFFFFFu;
+
+    struct Base {
+        std::vector<uint32_t> key = std::vector<uint32_t>(kSlots, kEmpty);
+        std::vector<uint16_t> value = std::vector<uint16_t>(kSlots, 0);
+
+        [[nodiscard]] int find(uint32_t k) const {
+            for (uint32_t i = slot_of(k);; i = (i + 1) & (kSlots - 1)) {
+                if (key[i] == kEmpty) return -1;
+                if (key[i] == k) return value[i];
+            }
+        }
+
+        void insert(uint32_t k, uint16_t v) {
+            for (uint32_t i = slot_of(k);; i = (i + 1) & (kSlots - 1)) {
+                if (key[i] == kEmpty || key[i] == k) {
+                    key[i] = k;
+                    value[i] = v;
+                    return;
+                }
+            }
+        }
+    };
+
+    static uint32_t slot_of(uint32_t k) { return (k * 2654435761u >> 13) & (kSlots - 1); }
+    static uint32_t delta_slot(uint32_t k) { return (k * 2654435761u) >> 25; }
+    static uint32_t pack(int prefix, uint8_t suffix) {
+        return (static_cast<uint32_t>(prefix) << 8) | suffix;
+    }
+
+    void rebase() {
+        auto merged = base_ ? std::make_shared<Base>(*base_) : std::make_shared<Base>();
+        for (uint32_t i = 0; i < kDeltaSlots; ++i)
+            if (delta_key_[i] != kEmpty) merged->insert(delta_key_[i], delta_value_[i]);
+        base_ = std::move(merged);
+        delta_key_.fill(kEmpty);
+        delta_count_ = 0;
+    }
+
+    std::shared_ptr<const Base> base_;
+    std::array<uint32_t, kDeltaSlots> delta_key_{};
+    std::array<uint16_t, kDeltaSlots> delta_value_{};
+    uint32_t delta_count_ = 0;
 };
 
 struct Step {
@@ -119,6 +172,7 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
 
     std::map<std::size_t, std::vector<State>> frontier;
     frontier[0].push_back(std::move(start));
+    std::vector<int> path;
     std::shared_ptr<const Step> best_steps;
     unsigned best_bits = 0;
     bool have_best = false;
@@ -146,10 +200,10 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
                 }
                 continue;
             }
-            const std::size_t longest = state.table.longest(order, pos, end);
+            const std::size_t longest = state.table.longest(order, pos, end, path);
             for (std::size_t len = longest; len >= 1 && len + candidates > longest; --len) {
                 State next = state;
-                const int code = next.table.code_for(order, pos, len);
+                const int code = path[len - 1];
                 next.bits += static_cast<unsigned>(next.table.code_bits);
                 if (next.table.next_code < kMaxCode) {
                     if (pos + len < end) next.table.insert(code, order.at(pos + len), next.table.next_code);
