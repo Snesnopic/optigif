@@ -190,6 +190,112 @@ void test_beam_is_monotone_and_lossless() {
 
 // ----- container -----
 
+// replays the decoder's code width rule over a stream: true when the end code sits at
+// exactly that width and nothing trails it. `widened` reports a width bump right before it
+bool end_code_fits(uint8_t min_code_size, const std::vector<uint8_t>& lzw, bool& widened) {
+    const unsigned clear = 1u << min_code_size;
+    const unsigned eoi = clear + 1;
+    unsigned width = min_code_size + 1u;
+    unsigned next_code = clear + 2;
+    bool previous = false;
+    std::size_t pos = 0;
+    const std::size_t total = lzw.size() * 8;
+    widened = false;
+    while (true) {
+        if (pos + width > total) return false;
+        unsigned code = 0;
+        for (unsigned k = 0; k < width; ++k)
+            code |= static_cast<unsigned>((lzw[(pos + k) >> 3] >> ((pos + k) & 7)) & 1) << k;
+        pos += width;
+        if (code == eoi) break;
+        widened = false;
+        if (code == clear) {
+            width = min_code_size + 1u;
+            next_code = clear + 2;
+            previous = false;
+            continue;
+        }
+        if (previous && next_code < 4096) {
+            ++next_code;
+            if (next_code == (1u << width) && width < 12) {
+                ++width;
+                widened = true;
+            }
+        }
+        previous = true;
+    }
+    return (pos + 7) / 8 == lzw.size();
+}
+
+void test_end_code_width_matches_the_decoder() {
+    // gifsicle 1.97 fixed an encoder that wrote the end code one bit too narrow when the
+    // decoder's last entry crossed a width boundary; none of the emitters here may do that
+    std::mt19937 rng(97);
+    int streams = 0, wrong = 0, at_boundary = 0;
+    auto verify = [&](const EncodeResult& e) {
+        if (e.lzw.empty()) return;
+        ++streams;
+        bool widened = false;
+        if (!end_code_fits(e.min_code_size, e.lzw, widened)) ++wrong;
+        if (widened) ++at_boundary;
+    };
+    EncodeOptions look;
+    look.lookahead = 4;
+    SearchOptions fine;
+    fine.alignment = 2;
+    BeamOptions beam;
+    beam.width = 16;
+    static constexpr uint16_t heights[] = {1, 2, 3, 5, 8};
+    for (const unsigned colors : {3u, 5u, 12u})
+        for (const uint16_t h : heights)
+            for (uint16_t w = 1; w <= 64; ++w) {
+                std::vector<uint8_t> px(static_cast<std::size_t>(w) * h);
+                for (auto& p : px) p = static_cast<uint8_t>(rng() % colors);
+                verify(encode_lzw(px, w, h, false, colors));
+                verify(encode_lzw(px, w, h, false, colors, look));
+                verify(encode_lzw_search(px, w, h, false, colors, {}, fine).encoded);
+                verify(encode_lzw_beam(px, w, h, false, colors, {}, beam).encoded);
+            }
+    check(wrong == 0, "end code at the decoder's width in " + std::to_string(streams - wrong) +
+                          " of " + std::to_string(streams) + " streams");
+    check(at_boundary > 0, "the width boundary right before the end code was exercised");
+}
+
+void test_reader_keeps_its_footing_on_an_empty_application_block() {
+    // "21 ff 00" stops an application extension before its identifier. the extension
+    // grammar reads the zero as the terminator; gifsicle 1.97 does not and loses frames
+    std::vector<Frame> frames;
+    for (int i = 0; i < 3; ++i) {
+        auto f = make_frame(20, 10, [i](uint16_t x, uint16_t y) {
+            return static_cast<uint8_t>((x + y + i) % 8);
+        });
+        f.delay = 5;
+        f.has_gce = true;
+        frames.push_back(std::move(f));
+    }
+    Stream s = make_stream(frames, 8);
+    Extension loop;
+    loop.label = 0xFF;
+    loop.blocks.push_back({'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0'});
+    loop.blocks.push_back({0x01, 0x00, 0x00});
+    s.frames[0].extensions.push_back(loop);
+    for (auto& f : s.frames) encode_frame(f, effective_palette_size(f, s));
+    auto bytes = write_gif(s);
+    const std::size_t table = (bytes[10] & 0x80) ? 3u * (2u << (bytes[10] & 7)) : 0u;
+    const std::vector<uint8_t> empty_app = {0x21, 0xFF, 0x00};
+    bytes.insert(bytes.begin() + static_cast<std::ptrdiff_t>(13 + table), empty_app.begin(),
+                 empty_app.end());
+
+    auto read = read_gif(bytes);
+    check(read.ok, "a stream with an empty application block reads");
+    check(read.stream.frames.size() == 3, "no frame is lost after the empty block");
+    check(read.stream.loopcount == 0, "the loop block after it is still found");
+    if (read.stream.frames.size() == 3)
+        for (std::size_t i = 0; i < 3; ++i)
+            check(read.stream.frames[i].pixels == s.frames[i].pixels, "pixels survive");
+    check(write_gif(read.stream) == bytes, "the empty block round trips byte for byte");
+}
+
 void test_container_round_trip() {
     auto a = make_frame(40, 30, [](uint16_t x, uint16_t y) { return static_cast<uint8_t>((x + y) % 16); });
     a.delay = 7;
@@ -565,7 +671,9 @@ int main(int argc, char** argv) {
         {"search", test_search_matches_and_never_loses},
         {"lookahead", test_lookahead_never_loses},
         {"beam", test_beam_is_monotone_and_lossless},
+        {"end code width", test_end_code_width_matches_the_decoder},
         {"container round trip", test_container_round_trip},
+        {"empty application block", test_reader_keeps_its_footing_on_an_empty_application_block},
         {"reader survives damage", test_reader_survives_damage},
         {"optimizer preserves the animation", test_optimizer_preserves_the_animation},
         {"optimizer threads do not change the answer",
