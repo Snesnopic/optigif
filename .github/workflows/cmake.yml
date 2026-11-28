@@ -56,11 +56,11 @@ jobs:
             install_deps: sudo apt-get update && sudo apt-get install -y g++-multilib
             asset_name: optigif-linux-x86
 
-          # 10.13 is the oldest macOS xcode still targets, 11.0 the first on apple silicon;
-          # the binaries import nothing from libc++ or libSystem newer than that
+          # 10.15 is the first macOS whose libc++ has std::filesystem::path, which the
+          # public api takes; 11.0 is the first on apple silicon
           - name: macOS Intel
             os: macos-15-intel
-            cmake_args: -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+            cmake_args: -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
             asset_name: optigif-darwin-x64
 
           - name: macOS ARM64
