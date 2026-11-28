@@ -12,6 +12,7 @@
 #include "optigif/optigif.hpp"
 #include "optigif/gif_encoder.hpp"
 #include "optigif/gif_lzw.hpp"
+#include "optigif/gif_lzw_beam.hpp"
 #include "optigif/gif_lzw_search.hpp"
 #include "optigif/gif_optimizer.hpp"
 #include "optigif/gif_reader.hpp"
@@ -294,6 +295,27 @@ void test_reader_keeps_its_footing_on_an_empty_application_block() {
         for (std::size_t i = 0; i < 3; ++i)
             check(read.stream.frames[i].pixels == s.frames[i].pixels, "pixels survive");
     check(write_gif(read.stream) == bytes, "the empty block round trips byte for byte");
+}
+
+void test_beam_bytes_do_not_depend_on_the_standard_library() {
+    // the beam breaks ties between equally cheap states itself; left to partial_sort,
+    // libc++ and libstdc++ chose differently and -x gave different bytes on 10 of these
+    // 12 frames. the hash is fixed on purpose: a deliberate change to the beam updates it
+    unsigned long long hash = 1469598103934665603ull;
+    for (unsigned seed = 1; seed <= 12; ++seed) {
+        std::mt19937 rng(seed);
+        const uint16_t w = 48, h = 24;
+        std::vector<uint8_t> px(static_cast<std::size_t>(w) * h);
+        for (std::size_t i = 0; i < px.size(); ++i)
+            px[i] = (i > 0 && rng() % 3) ? px[i - 1] : static_cast<uint8_t>(rng() % 4);
+        BeamOptions beam;
+        beam.width = 64;
+        for (const uint8_t b : encode_lzw_beam(px, w, h, false, 4, {}, beam).encoded.lzw)
+            hash = (hash ^ b) * 1099511628211ull;
+    }
+    char hex[24];
+    std::snprintf(hex, sizeof hex, "%016llx", hash);
+    check(hash == 0x834be8c69b0ca563ull, std::string("beam output hash is the reference one, got ") + hex);
 }
 
 void test_container_round_trip() {
@@ -702,6 +724,7 @@ int main(int argc, char** argv) {
         {"lookahead", test_lookahead_never_loses},
         {"beam", test_beam_is_monotone_and_lossless},
         {"end code width", test_end_code_width_matches_the_decoder},
+        {"beam bytes are portable", test_beam_bytes_do_not_depend_on_the_standard_library},
         {"container round trip", test_container_round_trip},
         {"empty application block", test_reader_keeps_its_footing_on_an_empty_application_block},
         {"reader survives damage", test_reader_survives_damage},

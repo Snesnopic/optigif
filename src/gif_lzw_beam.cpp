@@ -132,6 +132,7 @@ struct State {
     // cost at a position says nothing about the dictionary that came with it, so the
     // greedy line is never pruned: that alone makes the search unable to lose
     bool greedy = true;
+    std::size_t arrival = 0;  // position in its bucket, to break ties
 };
 
 std::vector<std::pair<std::size_t, std::size_t>> unwind(const std::shared_ptr<const Step>& tail) {
@@ -183,10 +184,15 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
         std::vector<State> states = std::move(node->second);
         frontier.erase(node);
         if (states.size() > beam) {
+            // ties go to the latest arrival, measured smaller than the first: partial_sort breaks
+            // them as it likes, and libc++ and libstdc++ broke them differently, so -x depended
+            // on the standard library
+            for (std::size_t i = 0; i < states.size(); ++i) states[i].arrival = i;
             std::partial_sort(states.begin(), states.begin() + static_cast<long>(beam), states.end(),
                               [](const State& a, const State& b) {
                                   if (a.greedy != b.greedy) return a.greedy;
-                                  return a.bits < b.bits;
+                                  if (a.bits != b.bits) return a.bits < b.bits;
+                                  return a.arrival > b.arrival;
                               });
             states.resize(beam);
         }

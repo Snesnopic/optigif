@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 930 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 931 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -277,6 +277,14 @@ carry only what they added since they forked, folded into a new base every 64 en
 and the shorter candidates take their codes from the walk that found the longest match
 instead of walking again. Same bytes, measured: 7.5 times faster at `-x 16` and 9.1 at
 `-x 64`.
+
+**Ties in the beam are broken by the code, not by the library.** Pruning keeps the
+cheapest states, and equally cheap states used to be left to `std::partial_sort`, which
+may order them however it likes: libc++ and libstdc++ did it differently, so `-x` gave
+different bytes on macOS and on Linux, on 10 of 12 synthetic frames and on real files
+too. The latest state to arrive now wins a tie, which also measured slightly smaller
+than the first, and a test pins the output so that a standard library cannot change it
+again.
 
 **The search prunes only where it can prove it is safe.** Accumulated bits never go
 down and the cost of any remaining tail is non-negative, so once a block alone is worse
