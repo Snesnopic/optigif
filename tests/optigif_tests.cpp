@@ -532,6 +532,36 @@ void test_optimizer_threads_do_not_change_the_answer() {
     check(bytes_one == bytes_many, "threads produce the same bytes");
 }
 
+void test_local_palette_when_it_pays() {
+    // eight frames, each painting with its own four colours out of a shared 32: the shared
+    // table makes the later frames pay five bits a code where their own would cost two
+    std::mt19937 rng(7);
+    std::vector<Frame> frames;
+    for (int k = 0; k < 8; ++k)
+        frames.push_back(make_frame(128, 64, [&](uint16_t, uint16_t) {
+            return static_cast<uint8_t>(4 * k + static_cast<int>(rng() % 4));
+        }));
+    const Stream original = make_stream(frames, 32);
+
+    Stream shared = original;
+    OptimizeOptions without;
+    without.local_palettes = false;
+    optimize(shared, without);
+
+    Stream local = original;
+    const auto stats = optimize(local);
+    check(stats.skipped.empty(), "optimizer ran: " + stats.skipped);
+    check(stats.local_palettes_chosen > 0, "some frame takes a table of its own");
+    check(write_gif(local).size() < write_gif(shared).size(), "and the file comes out smaller");
+
+    bool in_range = true;
+    for (const auto& f : local.frames)
+        if (f.local)
+            for (const uint8_t p : f.pixels) in_range = in_range && p < f.local->size();
+    check(in_range, "every index points into the frame's own table");
+    check(render(local) == render(original), "the animation renders the same");
+}
+
 void test_unoptimize_expands_frames() {
     std::vector<Frame> frames;
     auto base = make_frame(48, 48, [](uint16_t x, uint16_t y) { return static_cast<uint8_t>((x / 8 + y / 8) % 4); });
@@ -678,6 +708,7 @@ int main(int argc, char** argv) {
         {"optimizer preserves the animation", test_optimizer_preserves_the_animation},
         {"optimizer threads do not change the answer",
          test_optimizer_threads_do_not_change_the_answer},
+        {"local palette when it pays", test_local_palette_when_it_pays},
         {"unoptimize", test_unoptimize_expands_frames},
         {"level l1", test_level_l1_refuses_to_restructure},
         {"public api", test_public_api},

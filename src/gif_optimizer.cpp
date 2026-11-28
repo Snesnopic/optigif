@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <unordered_map>
 
 #include "gif_parallel.hpp"
@@ -97,6 +98,7 @@ public:
         lone_index_.resize(stream_.frames.size());
         assign_palettes();
         if (stats_.skipped.empty()) choose_variants();
+        if (stats_.skipped.empty() && options_.local_palettes) choose_local_palettes();
         if (stats_.skipped.empty()) keep_background_transparent();
 
         for (const auto& f : stream_.frames) stats_.pixels_after += f.pixel_count();
@@ -651,6 +653,70 @@ private:
             j = next;
         }
         stats_.frames_encoded = true;
+    }
+
+    // a frame painting with a few colours of a wide shared table pays for that width in
+    // every code it emits; a table of its own costs three bytes an entry and wins when the
+    // codes shrink by more than that
+    void choose_local_palettes() {
+        struct Trial {
+            std::vector<int> slot_of;
+            unsigned entries = 0;
+            EncodeResult encoded;
+        };
+        std::vector<Trial> trials(stream_.frames.size());
+        std::vector<std::size_t> tried;
+        for (std::size_t i = 0; i < stream_.frames.size(); ++i) {
+            const Frame& f = stream_.frames[i];
+            if (f.pixels.empty() || (!f.local && !stream_.global)) continue;
+            Trial& t = trials[i];
+            t.slot_of.assign(256, -1);
+            int used = 0;
+            for (const uint8_t p : f.pixels)
+                if (t.slot_of[p] < 0) t.slot_of[p] = used++;
+            // the declaration needs a slot even when no pixel paints with it
+            if (f.transparent >= 0 && t.slot_of[static_cast<std::size_t>(f.transparent)] < 0)
+                t.slot_of[static_cast<std::size_t>(f.transparent)] = used++;
+            t.entries = std::bit_ceil(static_cast<unsigned>(std::max(used, 2)));
+            const int bits = std::max(2, std::bit_width(t.entries - 1));
+            // at the same code width the remap only permutes the indices, so the stream
+            // comes out exactly as long and the table is pure cost
+            if (bits >= f.lzw_min_code_size) continue;
+            tried.push_back(i);
+        }
+
+        parallel_for(tried.size(), threads_, [&](std::size_t k, unsigned) {
+            const Frame& f = stream_.frames[tried[k]];
+            Trial& t = trials[tried[k]];
+            std::vector<uint8_t> remapped(f.pixels.size());
+            for (std::size_t p = 0; p < f.pixels.size(); ++p)
+                remapped[p] = static_cast<uint8_t>(t.slot_of[f.pixels[p]]);
+            t.encoded = encode_lzw(remapped, f.width, f.height, f.interlaced, t.entries,
+                                   options_.encode);
+        });
+
+        auto on_disk = [](std::size_t lzw) { return lzw + ((lzw + 254) / 255); };
+        auto table = [](std::size_t entries) {
+            return 3 * static_cast<std::size_t>(std::bit_ceil(std::max<std::size_t>(entries, 2)));
+        };
+        for (const std::size_t i : tried) {
+            Frame& f = stream_.frames[i];
+            Trial& t = trials[i];
+            const std::size_t now = on_disk(f.lzw.size()) + (f.local ? table(f.local->size()) : 0);
+            if (on_disk(t.encoded.lzw.size()) + table(t.entries) >= now) continue;
+            const Colormap& source = f.local ? *f.local : *stream_.global;
+            Colormap local;
+            local.colors.assign(t.entries, Color{});
+            for (std::size_t g = 0; g < t.slot_of.size(); ++g)
+                if (t.slot_of[g] >= 0 && g < source.size())
+                    local.colors[static_cast<std::size_t>(t.slot_of[g])] = source.colors[g];
+            for (uint8_t& p : f.pixels) p = static_cast<uint8_t>(t.slot_of[p]);
+            if (f.transparent >= 0) f.transparent = t.slot_of[static_cast<std::size_t>(f.transparent)];
+            f.local = std::move(local);
+            f.lzw = std::move(t.encoded.lzw);
+            f.lzw_min_code_size = t.encoded.min_code_size;
+            ++stats_.local_palettes_chosen;
+        }
     }
 
     // a viewer only reads the background as transparent when the first frame declares a

@@ -38,6 +38,7 @@ struct OptimizeOptions {
     bool use_transparency = true;          ///< Let unchanged pixels show the canvas through.
     bool drop_redundant_frames = true;     ///< Drop frames that paint nothing, merging their delay.
     bool prune_palettes = true;            ///< Rebuild palettes around the colours really used.
+    bool local_palettes = true;            ///< Give a frame its own smaller table when that comes out smaller.
     bool deinterlace = false;              ///< Store rows in natural order rather than interlaced.
 
     /// Threads for the per frame work, which is choosing between the transparency
@@ -65,6 +66,7 @@ struct OptimizeStats {
     std::size_t colors_after = 0;    ///< Distinct colours actually kept.
     bool transparency_used = false;  ///< At least one frame shows the canvas through.
     bool local_colormaps = false;    ///< The colours did not fit one shared table.
+    std::size_t local_palettes_chosen = 0;  ///< Frames given a smaller table of their own.
 
     /// Every frame already carries the LZW bytes of the variant that won, encoded with
     /// OptimizeOptions::encode. A caller using those same options can write the stream

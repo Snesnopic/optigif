@@ -54,24 +54,24 @@ Machine: Apple M2 Pro, 10 cores, Release.
 | `--copy` (container rewrite only) | 31 622 906 B | −0.01 %      | 0.1 s                  |
 | default (re-encode LZW)           | 30 798 920 B | −2.62 %      | 1.6 s                  |
 | `gifsicle -O3`, for reference     | 29 082 967 B | −8.04 %      | 4.8 s                  |
-| `-O --strip`                      | 29 024 849 B | **−8.22 %**  | 6.8 s, 3.8 s at `-j 0` |
+| `-O --strip`                      | 29 010 720 B | **−8.27 %**  | 6.8 s, 3.8 s at `-j 0` |
 | `-O --strip --lookahead 4`        | 28 989 881 B | **−8.34 %**  | 29.7 s                 |
-| `-O -s --strip -j 0`              | 27 871 612 B | **−11.87 %** | 1.8 min                |
+| `-O -s --strip -j 0`              | 27 859 256 B | **−11.91 %** | 1.8 min                |
 
 Single threaded, which is how a consumer with its own thread pool has to run it, the
 restart search trades size for time through `--alignment` on a curve worth knowing:
 
 | alignment     | vs original | time, one thread |
 |---------------|-------------|------------------|
-| 2560          | −10.99 %    | 47.6 s           |
-| 1280          | −11.20 %    | 86.5 s           |
-| 640           | −11.48 %    | 164.1 s          |
-| 320           | −11.76 %    | 320.1 s          |
-| 160 (default) | −11.87 %    | 633.6 s          |
+| 2560          | −11.03 %    | 47.6 s           |
+| 1280          | −11.24 %    | 86.5 s           |
+| 640           | −11.51 %    | 164.1 s          |
+| 320           | −11.80 %    | 320.1 s          |
+| 160 (default) | −11.91 %    | 633.6 s          |
 
 On the 29-file subset where the established pipeline can finish at all, gifsicle piped
 into flexiGIF gives −11.43 % and spends about 737 s inside flexiGIF; `-O -s --strip` on
-one thread gives **−12.94 % in 28.7 s**. On the whole corpus that pipeline does not finish, so −11.87 % is
+one thread gives **−12.94 % in 28.7 s**. On the whole corpus that pipeline does not finish, so −11.91 % is
 a number that did not previously exist.
 
 `bench/report.py` re-derives this table and checks every output with `gifdiff`. Sizes
@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 925 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 930 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -227,6 +227,15 @@ highest index, so the order of the global colour table decides how many bits eve
 frame pays. Ordering it by the colours of the variant a frame is likely to keep, and
 serving the frames with the fewest colours first, closed the last measurable gap
 against gifsicle on the longest animation in the corpus.
+
+**A frame may take a table of its own.** Ordering the shared table cannot help every
+frame at once: a frame painting with four colours that sit high in a table of 256 still
+pays for the full width in every code. Such a frame is re-encoded against a table of
+just its colours, and keeps it when the table plus the data come out smaller than the
+data alone. A frame whose colours need the same code width either way is skipped
+without encoding, because remapping it only permutes the indices. On the corpus this
+finds 15 KB with `-O --strip` and 12 KB with `-O -s`, for about 2 % more time without
+the search and none measurable with it.
 
 **Interlacing is dropped by default.** It costs size on every file that has it and buys
 only progressive display over a slow link. That is a rendering-level change, so it
