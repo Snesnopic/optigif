@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 937 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 940 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -289,6 +289,15 @@ too. The latest state to arrive now wins a tie, which also measured slightly sma
 than the first, and a test pins the output so that a standard library cannot change it
 again.
 
+**`-s` and `-x` together keep the smaller stream per frame.** The two searches fix
+different things: the restart search chooses where to clear the dictionary, the beam how
+to parse between clears, and the beam never clears. Whenever the beam ran it used to
+replace the restart search outright, so with both on, a frame the restart search had
+compressed better came out larger: five files of 51 grew, by up to 767 bytes. Each frame
+now keeps the smallest of the greedy encoder, the restart search and the beam. On the
+corpus at `-O -s --strip --alignment 640`, adding `-x 16` saves 5459 bytes instead of
+3247 and `-x 64` 5676 instead of 3483, no file grows, and the time is unchanged.
+
 **The beam's parse chain is released in a loop.** Each state of the beam points back to
 the step before it, so a chain is as long as the parse. Released the default way it
 unwinds one stack frame per token, and on a 256×256 frame that overflowed the 512 KB
@@ -331,7 +340,8 @@ pixel. That took the optimizer's peak from 17 to 9 bytes per pixel, 511 MB down 
   (2.0 GB) was used as extra coverage and found no problems, but it is not part of the
   repository, so its numbers cannot be re-derived by anyone else.
 * **`-x` is usable on small frames only**: it refuses frames over 65 536 pixels, does
-  not place dictionary restarts, and its cost grows with the beam. At `-x 64` a 5 KB
+  not place dictionary restarts itself (with `-s` each frame keeps the smaller of the
+  two), and its cost grows with the beam. At `-x 64` a 5 KB
   file takes 1.3 s; what remains is the search itself, not overhead.
 * **The restart search is O(n²/alignment)**; parallelism made it practical, not cheap.
 * About 7 KB of residual on one 475-frame animation, now below the corpus noise.

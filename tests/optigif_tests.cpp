@@ -678,6 +678,39 @@ void test_public_api() {
     check(!version().empty(), "version is reported");
 }
 
+void test_searches_together_keep_the_smallest() {
+    // eight colours on top and eight others below, so the dictionary goes stale halfway: the
+    // restart search cuts it there and the beam cannot restart at all. asked for both, the
+    // pipeline used to keep the beam's answer whenever it ran, and lost to -s alone
+    std::mt19937 rng(1);
+    const auto frame = make_frame(128, 128, [&](uint16_t, uint16_t y) {
+        return static_cast<uint8_t>((y < 64 ? 0 : 16) + static_cast<int>(rng() % 8));
+    });
+    Stream s = make_stream({frame}, 32);
+    encode_frame(s.frames[0], effective_palette_size(s.frames[0], s));
+    const auto original = write_gif(s);
+
+    Options restarts;
+    restarts.search_restarts = true;
+    Options parse;
+    parse.search_parse = true;
+    parse.beam.width = 4;
+    Options both = restarts;
+    both.search_parse = true;
+    both.beam.width = 4;
+    std::vector<uint8_t> a, b, c;
+    recompress(original, a, restarts);
+    recompress(original, b, parse);
+    recompress(original, c, both);
+    const std::string sizes = std::to_string(a.size()) + " / " + std::to_string(b.size()) + " / " +
+                              std::to_string(c.size());
+    check(a.size() < b.size(), "the restart search beats the beam on this frame: " + sizes);
+    check(c.size() <= a.size() && c.size() <= b.size(), "both searches keep the smaller: " + sizes);
+    const auto back = read_gif(c);
+    check(back.ok && back.stream.frames.size() == 1 && back.stream.frames[0].pixels == frame.pixels,
+          "and the pixels survive");
+}
+
 void test_strip_keeps_what_changes_the_look() {
     auto f = make_frame(16, 16, [](uint16_t x, uint16_t y) { return static_cast<uint8_t>((x + y) % 4); });
     f.has_gce = true;
@@ -783,6 +816,7 @@ int main(int argc, char** argv) {
         {"strip keeps what changes the look", test_strip_keeps_what_changes_the_look},
         {"level l1", test_level_l1_refuses_to_restructure},
         {"public api", test_public_api},
+        {"searches together keep the smallest", test_searches_together_keep_the_smallest},
         {"declared size cannot exhaust memory", test_declared_size_cannot_exhaust_memory},
     };
     for (const auto& [name, fn] : tests) {

@@ -7,6 +7,45 @@
 namespace optigif {
 namespace {
 
+// the greedy encoder, or with the restart search on the smaller of the two
+EncodeResult encode_restarts(std::span<const uint8_t> pixels, uint16_t width, uint16_t height,
+                             bool interlaced, unsigned palette, const Options& options) {
+    auto best = encode_lzw(pixels, width, height, interlaced, palette, options.encode);
+    if (!options.search_restarts) return best;
+    auto found = encode_lzw_search(pixels, width, height, interlaced, palette, options.encode,
+                                   options.search);
+    // the search should win, but a heuristic occasionally lands better
+    if (found.searched && found.encoded.lzw.size() < best.lzw.size())
+        best.lzw = std::move(found.encoded.lzw);
+    return best;
+}
+
+// the restart search and the beam fix different things, since the beam cannot restart the
+// dictionary, so neither may stand in for the other: the beam replaces only a larger stream
+EncodeResult add_beam(EncodeResult best, std::span<const uint8_t> pixels, uint16_t width,
+                      uint16_t height, bool interlaced, unsigned palette, const Options& options) {
+    if (!options.search_parse) return best;
+    auto beam = encode_lzw_beam(pixels, width, height, interlaced, palette, options.encode,
+                                options.beam);
+    if (beam.searched && !beam.encoded.lzw.empty() && beam.encoded.lzw.size() < best.lzw.size())
+        return std::move(beam.encoded);
+    return best;
+}
+
+// the smallest stream any of the asked searches finds, with the greedy encoder as the floor
+EncodeResult encode_best(std::span<const uint8_t> pixels, uint16_t width, uint16_t height,
+                         bool interlaced, unsigned palette, const Options& options) {
+    if (options.search_restarts)
+        return add_beam(encode_restarts(pixels, width, height, interlaced, palette, options),
+                        pixels, width, height, interlaced, palette, options);
+    if (options.search_parse) {
+        auto beam = encode_lzw_beam(pixels, width, height, interlaced, palette, options.encode,
+                                    options.beam);
+        if (beam.searched && !beam.encoded.lzw.empty()) return std::move(beam.encoded);
+    }
+    return encode_lzw(pixels, width, height, interlaced, palette, options.encode);
+}
+
 void encode_frames(Stream& stream, const Options& options) {
     // the searches start threads of their own inside a frame, so with ours only the plain
     // path is spread over frames; a caller's loop nests, so with it every path is. either
@@ -21,30 +60,11 @@ void encode_frames(Stream& stream, const Options& options) {
         // re-encoding it would change the image rather than just its encoding
         if (!frame.pixels_complete) return;
         const unsigned palette = effective_palette_size(frame, stream);
-        if (options.search_parse) {
-            auto beam = encode_lzw_beam(frame.pixels, frame.width, frame.height, frame.interlaced,
-                                        palette, options.encode, options.beam);
-            if (beam.searched && !beam.encoded.lzw.empty()) {
-                frame.lzw = std::move(beam.encoded.lzw);
-                frame.lzw_min_code_size = beam.encoded.min_code_size;
-                frame.block_sizes.clear();
-                return;
-            }
-        }
-        if (!options.search_restarts) {
-            encode_frame(frame, palette, options.encode);
-            return;
-        }
-        auto found = encode_lzw_search(frame.pixels, frame.width, frame.height, frame.interlaced,
-                                       palette, options.encode, options.search);
-        auto greedy = encode_lzw(frame.pixels, frame.width, frame.height, frame.interlaced, palette,
-                                 options.encode);
-        frame.lzw_min_code_size = greedy.min_code_size;
+        auto encoded = encode_best(frame.pixels, frame.width, frame.height, frame.interlaced,
+                                   palette, options);
+        frame.lzw = std::move(encoded.lzw);
+        frame.lzw_min_code_size = encoded.min_code_size;
         frame.block_sizes.clear();
-        // the search should win, but a heuristic occasionally lands better
-        frame.lzw = (found.searched && found.encoded.lzw.size() < greedy.lzw.size())
-                        ? std::move(found.encoded.lzw)
-                        : std::move(greedy.lzw);
     });
 }
 
