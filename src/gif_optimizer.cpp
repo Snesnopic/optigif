@@ -663,7 +663,9 @@ private:
             std::vector<int> slot_of;
             unsigned entries = 0;
             EncodeResult encoded;
+            EncodeResult shared;  // the frame as it stands, when a trial encoder measures it
         };
+        const FrameEncoder& trial_encoder = options_.trial_encoder;
         std::vector<Trial> trials(stream_.frames.size());
         std::vector<std::size_t> tried;
         for (std::size_t i = 0; i < stream_.frames.size(); ++i) {
@@ -685,14 +687,21 @@ private:
             tried.push_back(i);
         }
 
-        parallel_for(options_.parallel_for, tried.size(), threads_, [&](std::size_t k, unsigned) {
+        const unsigned threads = trial_encoder && !options_.parallel_for ? 1u : threads_;
+        parallel_for(options_.parallel_for, tried.size(), threads, [&](std::size_t k, unsigned) {
             const Frame& f = stream_.frames[tried[k]];
             Trial& t = trials[tried[k]];
             std::vector<uint8_t> remapped(f.pixels.size());
             for (std::size_t p = 0; p < f.pixels.size(); ++p)
                 remapped[p] = static_cast<uint8_t>(t.slot_of[f.pixels[p]]);
-            t.encoded = encode_lzw(remapped, f.width, f.height, f.interlaced, t.entries,
-                                   options_.encode);
+            if (!trial_encoder) {
+                t.encoded = encode_lzw(remapped, f.width, f.height, f.interlaced, t.entries,
+                                       options_.encode);
+                return;
+            }
+            t.encoded = trial_encoder(remapped, f.width, f.height, f.interlaced, t.entries);
+            t.shared = trial_encoder(f.pixels, f.width, f.height, f.interlaced,
+                                     effective_palette_size(f, stream_));
         });
 
         auto on_disk = [](std::size_t lzw) { return lzw + ((lzw + 254) / 255); };
@@ -702,7 +711,8 @@ private:
         for (const std::size_t i : tried) {
             Frame& f = stream_.frames[i];
             Trial& t = trials[i];
-            const std::size_t now = on_disk(f.lzw.size()) + (f.local ? table(f.local->size()) : 0);
+            const std::size_t as_is = trial_encoder ? t.shared.lzw.size() : f.lzw.size();
+            const std::size_t now = on_disk(as_is) + (f.local ? table(f.local->size()) : 0);
             if (on_disk(t.encoded.lzw.size()) + table(t.entries) >= now) continue;
             const Colormap& source = f.local ? *f.local : *stream_.global;
             Colormap local;
@@ -716,6 +726,8 @@ private:
             f.lzw = std::move(t.encoded.lzw);
             f.lzw_min_code_size = t.encoded.min_code_size;
             ++stats_.local_palettes_chosen;
+            // those bytes came from the trial encoder, not from the greedy one with `encode`
+            if (trial_encoder) stats_.frames_encoded = false;
         }
     }
 

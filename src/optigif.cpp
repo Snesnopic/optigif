@@ -1,6 +1,11 @@
 #include "optigif/optigif.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
 
 #include "gif_parallel.hpp"
 
@@ -46,7 +51,70 @@ EncodeResult encode_best(std::span<const uint8_t> pixels, uint16_t width, uint16
     return encode_lzw(pixels, width, height, interlaced, palette, options.encode);
 }
 
-void encode_frames(Stream& stream, const Options& options) {
+// what the restart search made of the frames the optimizer measured with it, so that writing
+// the stream does not search them a second time. keyed on everything the encoding depends
+// on, pixels included, and each entry is handed back once
+class EncodeMemo {
+public:
+    void put(std::span<const uint8_t> pixels, uint16_t width, uint16_t height, bool interlaced,
+             unsigned palette, const EncodeResult& encoded) {
+        Entry entry{{pixels.begin(), pixels.end()}, width, height, interlaced, palette, encoded};
+        const uint64_t key = hash(pixels, width, height, interlaced, palette);
+        const std::lock_guard lock(mutex_);
+        entries_.emplace(key, std::move(entry));
+    }
+
+    std::optional<EncodeResult> take(std::span<const uint8_t> pixels, uint16_t width,
+                                     uint16_t height, bool interlaced, unsigned palette) {
+        {
+            const std::lock_guard lock(mutex_);
+            if (entries_.empty()) return std::nullopt;
+        }
+        const uint64_t key = hash(pixels, width, height, interlaced, palette);
+        const std::lock_guard lock(mutex_);
+        auto [first, last] = entries_.equal_range(key);
+        for (auto it = first; it != last; ++it) {
+            const Entry& e = it->second;
+            if (e.width != width || e.height != height || e.interlaced != interlaced ||
+                e.palette != palette || !std::equal(pixels.begin(), pixels.end(), e.pixels.begin(),
+                                                    e.pixels.end()))
+                continue;
+            EncodeResult found = std::move(it->second.encoded);
+            entries_.erase(it);
+            return found;
+        }
+        return std::nullopt;
+    }
+
+private:
+    struct Entry {
+        std::vector<uint8_t> pixels;
+        uint16_t width, height;
+        bool interlaced;
+        unsigned palette;
+        EncodeResult encoded;
+    };
+
+    static uint64_t hash(std::span<const uint8_t> pixels, uint16_t width, uint16_t height,
+                         bool interlaced, unsigned palette) {
+        uint64_t h = (uint64_t{width} << 48) ^ (uint64_t{height} << 32) ^
+                     (uint64_t{palette} << 1) ^ (interlaced ? 1u : 0u);
+        std::size_t i = 0;
+        for (; i + 8 <= pixels.size(); i += 8) {
+            uint64_t word;
+            std::memcpy(&word, pixels.data() + i, 8);
+            h = (h ^ word) * 0x9e3779b97f4a7c15ull;
+            h ^= h >> 29;
+        }
+        for (; i < pixels.size(); ++i) h = (h ^ pixels[i]) * 0x100000001b3ull;
+        return h;
+    }
+
+    std::mutex mutex_;
+    std::unordered_multimap<uint64_t, Entry> entries_;
+};
+
+void encode_frames(Stream& stream, const Options& options, EncodeMemo* memo = nullptr) {
     // the searches start threads of their own inside a frame, so with ours only the plain
     // path is spread over frames; a caller's loop nests, so with it every path is. either
     // way each frame writes only its own bytes
@@ -60,8 +128,13 @@ void encode_frames(Stream& stream, const Options& options) {
         // re-encoding it would change the image rather than just its encoding
         if (!frame.pixels_complete) return;
         const unsigned palette = effective_palette_size(frame, stream);
-        auto encoded = encode_best(frame.pixels, frame.width, frame.height, frame.interlaced,
-                                   palette, options);
+        std::optional<EncodeResult> known;
+        if (memo)
+            known = memo->take(frame.pixels, frame.width, frame.height, frame.interlaced, palette);
+        auto encoded = known ? add_beam(std::move(*known), frame.pixels, frame.width,
+                                        frame.height, frame.interlaced, palette, options)
+                             : encode_best(frame.pixels, frame.width, frame.height,
+                                           frame.interlaced, palette, options);
         frame.lzw = std::move(encoded.lzw);
         frame.lzw_min_code_size = encoded.min_code_size;
         frame.block_sizes.clear();
@@ -95,6 +168,7 @@ Result recompress_stream(Stream& stream, std::vector<uint8_t>& output, const Opt
     // restructuring can lose on some inputs, so the plain encode is kept as a floor
     std::vector<uint8_t> fallback;
     bool reuse_optimizer_bytes = false;
+    EncodeMemo memo;
     if (restructure) {
         Stream plain = stream;
         if (!options.copy_lzw) encode_frames(plain, options);
@@ -108,6 +182,17 @@ Result recompress_stream(Stream& stream, std::vector<uint8_t>& output, const Opt
         optimize_options.threads = options.search.threads;
         optimize_options.parallel_for = options.search.parallel_for;
         optimize_options.encode = options.encode;
+        // with the restart search on, the greedy encoder is not what writes the frames, so it
+        // must not be what chooses their palettes either. the beam stays out of the choice: it
+        // would search every frame tried a second time, and on the corpus it chose the same
+        if (options.search_restarts)
+            optimize_options.trial_encoder = [&options, &memo](std::span<const uint8_t> pixels,
+                                                               uint16_t width, uint16_t height,
+                                                               bool interlaced, unsigned palette) {
+                auto encoded = encode_restarts(pixels, width, height, interlaced, palette, options);
+                memo.put(pixels, width, height, interlaced, palette, encoded);
+                return encoded;
+            };
         const auto stats = optimize(stream, optimize_options);
         if (!stats.skipped.empty())
             result.restructure_note = stats.skipped;
@@ -120,7 +205,7 @@ Result recompress_stream(Stream& stream, std::vector<uint8_t>& output, const Opt
     }
 
     if ((!options.copy_lzw || restructure) && !reuse_optimizer_bytes)
-        encode_frames(stream, options);
+        encode_frames(stream, options, &memo);
 
     WriteOptions write_options;
     write_options.reblock_lzw = options.reblock_lzw;

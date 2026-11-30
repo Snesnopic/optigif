@@ -11,6 +11,8 @@
 #define OPTIGIF_GIF_OPTIMIZER_HPP
 
 #include <cstddef>
+#include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -30,6 +32,10 @@ enum class Lossless : uint8_t {
     Structure,  ///< L1: frame count, geometry, indices and palette all survive.
     Rendering,  ///< L2: only the animation as played survives.
 };
+
+/// Encodes one frame's indices: pixels, width, height, interlaced, palette size.
+using FrameEncoder =
+    std::function<EncodeResult(std::span<const uint8_t>, uint16_t, uint16_t, bool, unsigned)>;
 
 /** @brief Which structural transformations to apply. */
 struct OptimizeOptions {
@@ -54,6 +60,11 @@ struct OptimizeOptions {
     /// them means encoding them, so the winner's bytes are the final bytes whenever
     /// these match what the caller would encode with; see OptimizeStats::frames_encoded.
     EncodeOptions encode;
+    /// An encoder closer than the greedy one with @ref encode to what the caller will write the
+    /// frames with, such as a search. The local palette choice then measures both tables with
+    /// it, so that the search cannot undo what the greedy encoder chose. It may start threads
+    /// of its own: without @ref parallel_for those frames are measured one at a time.
+    FrameEncoder trial_encoder;
 };
 
 /** @brief What the optimizer did, or why it did nothing. */

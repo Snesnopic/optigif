@@ -238,6 +238,15 @@ without encoding, because remapping it only permutes the indices. On the corpus 
 finds 15 KB with `-O --strip` and 12 KB with `-O -s`, for about 2 % more time without
 the search and none measurable with it.
 
+**With `-s`, the search chooses the table.** Measured with the greedy encoder and then
+re-encoded with the restart search, the choice could undo itself: on three files of a
+60-file sample the frame came out 58, 134 and 247 bytes larger than without a table of
+its own. With `-s` on, both tables are measured with the restart search, and what it
+found is kept so that writing the stream does not search those frames a second time. On
+that sample this saves 1863 bytes with no file larger, for 24 % more time; on the corpus
+it changes nothing. The beam stays out of the choice: on the longest animation it cost
+45 % more time at `-x 64` and chose the same tables.
+
 **Interlacing is dropped by default.** It costs size on every file that has it and buys
 only progressive display over a slow link. That is a rendering-level change, so it
 never happens at `--level l1`.
