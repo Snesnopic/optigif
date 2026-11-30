@@ -125,8 +125,20 @@ private:
 };
 
 struct Step {
-    std::shared_ptr<const Step> parent;
+    mutable std::shared_ptr<const Step> parent;
     std::size_t from = 0, length = 0;
+
+    Step(std::shared_ptr<const Step> up, std::size_t at, std::size_t len)
+        : parent(std::move(up)), from(at), length(len) {}
+    Step(const Step&) = delete;
+    Step& operator=(const Step&) = delete;
+    // released the default way, a chain as long as the parse unwinds one stack frame per
+    // token, and overflowed a worker thread's stack. each chain lives on one thread, so a
+    // count of one really means the last owner
+    ~Step() {
+        std::shared_ptr<const Step> next = std::move(parent);
+        while (next && next.use_count() == 1) next = std::move(next->parent);
+    }
 };
 
 struct State {
@@ -231,7 +243,7 @@ std::vector<uint8_t> search_once(const PixelOrder& order, std::size_t end, uint8
                     next.table.code_bits < kMaxCodeBits)
                     ++next.table.code_bits;
                 next.greedy = greedy && len == longest;
-                next.steps = std::make_shared<Step>(Step{steps, pos, len});
+                next.steps = std::make_shared<Step>(steps, pos, len);
                 frontier[pos + len].push_back(std::move(next));
             }
         }

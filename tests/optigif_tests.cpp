@@ -7,6 +7,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "optigif/optigif.hpp"
@@ -316,6 +317,21 @@ void test_beam_bytes_do_not_depend_on_the_standard_library() {
     char hex[24];
     std::snprintf(hex, sizeof hex, "%016llx", hash);
     check(hash == 0x834be8c69b0ca563ull, std::string("beam output hash is the reference one, got ") + hex);
+}
+
+void test_beam_runs_on_a_worker_thread() {
+    // the beam keeps its parse as a chain of steps, one per token. released the default
+    // way that unwound one stack frame per token and overflowed the 512 KB stack macOS
+    // gives a secondary thread, where a caller's own pool runs the frames
+    std::mt19937 rng(3);
+    std::vector<uint8_t> px(256u * 256u);
+    for (auto& p : px) p = static_cast<uint8_t>(rng());
+    BeamOptions beam;
+    beam.width = 1;
+    std::size_t bytes = 0;
+    std::thread worker([&] { bytes = encode_lzw_beam(px, 256, 256, false, 256, {}, beam).encoded.lzw.size(); });
+    worker.join();
+    check(bytes > 0, "the beam finishes on a worker thread");
 }
 
 void test_container_round_trip() {
@@ -755,6 +771,7 @@ int main(int argc, char** argv) {
         {"beam", test_beam_is_monotone_and_lossless},
         {"end code width", test_end_code_width_matches_the_decoder},
         {"beam bytes are portable", test_beam_bytes_do_not_depend_on_the_standard_library},
+        {"beam on a worker thread", test_beam_runs_on_a_worker_thread},
         {"container round trip", test_container_round_trip},
         {"empty application block", test_reader_keeps_its_footing_on_an_empty_application_block},
         {"reader survives damage", test_reader_survives_damage},

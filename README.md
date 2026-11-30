@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 936 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 937 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -288,6 +288,13 @@ different bytes on macOS and on Linux, on 10 of 12 synthetic frames and on real 
 too. The latest state to arrive now wins a tie, which also measured slightly smaller
 than the first, and a test pins the output so that a standard library cannot change it
 again.
+
+**The beam's parse chain is released in a loop.** Each state of the beam points back to
+the step before it, so a chain is as long as the parse. Released the default way it
+unwinds one stack frame per token, and on a 256×256 frame that overflowed the 512 KB
+stack macOS gives a secondary thread: `-x` crashed whenever a caller ran it off the main
+thread, as one with its own thread pool does. A test now runs the beam on a worker
+thread.
 
 **The search prunes only where it can prove it is safe.** Accumulated bits never go
 down and the cost of any remaining tail is non-negative, so once a block alone is worse
