@@ -781,7 +781,10 @@ std::size_t strip_metadata(Stream& stream) {
     const auto keep = [&removed](std::vector<Extension>& list) {
         std::vector<Extension> kept;
         for (auto& ext : list) {
-            if (ext.label == 0xFF && ext.is_application("NETSCAPE2.0")) {
+            // the loop count (netscape's block or its animexts twin) and the colour profile change
+            // how the image plays and looks
+            if (ext.is_application("NETSCAPE2.0") || ext.is_application("ANIMEXTS1.0") ||
+                ext.is_application("ICCRGBG1012")) {
                 kept.push_back(std::move(ext));
                 continue;
             }

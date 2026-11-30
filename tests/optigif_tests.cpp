@@ -662,6 +662,36 @@ void test_public_api() {
     check(!version().empty(), "version is reported");
 }
 
+void test_strip_keeps_what_changes_the_look() {
+    auto f = make_frame(16, 16, [](uint16_t x, uint16_t y) { return static_cast<uint8_t>((x + y) % 4); });
+    f.has_gce = true;
+    Stream s = make_stream({f}, 4);
+    const auto app = [](std::string_view id, std::vector<uint8_t> data) {
+        Extension e;
+        e.label = 0xFF;
+        e.blocks.emplace_back(id.begin(), id.end());
+        e.blocks.push_back(std::move(data));
+        return e;
+    };
+    s.frames[0].extensions.push_back(app("ANIMEXTS1.0", {0x01, 0x03, 0x00}));
+    s.frames[0].extensions.push_back(app("ICCRGBG1012", {0x00, 0x00, 0x02, 0x0C}));
+    s.frames[0].extensions.push_back(app("XMP DataXMP", {'<', 'x', '/', '>'}));
+    Extension comment;
+    comment.label = 0xFE;
+    comment.blocks.push_back({'h', 'i'});
+    s.frames[0].extensions.push_back(comment);
+    encode_frame(s.frames[0], effective_palette_size(s.frames[0], s));
+    auto read = read_gif(write_gif(s));
+    check(read.ok, "the stream with application blocks reads");
+
+    const auto removed = strip_metadata(read.stream);
+    const auto& kept = read.stream.frames[0].extensions;
+    check(kept.size() == 2, "two blocks are left");
+    check(kept.size() == 2 && kept[0].is_application("ANIMEXTS1.0"), "the animexts loop block is kept");
+    check(kept.size() == 2 && kept[1].is_application("ICCRGBG1012"), "the icc profile is kept");
+    check(removed == 3 + 12 + 5 + 3 + 3, "only xmp and the comment are counted as removed");
+}
+
 void test_level_l1_refuses_to_restructure() {
     auto f = make_frame(16, 16, [](uint16_t x, uint16_t) { return static_cast<uint8_t>(x % 4); });
     Stream s = make_stream({f});
@@ -733,6 +763,7 @@ int main(int argc, char** argv) {
          test_optimizer_threads_do_not_change_the_answer},
         {"local palette when it pays", test_local_palette_when_it_pays},
         {"unoptimize", test_unoptimize_expands_frames},
+        {"strip keeps what changes the look", test_strip_keeps_what_changes_the_look},
         {"level l1", test_level_l1_refuses_to_restructure},
         {"public api", test_public_api},
         {"declared size cannot exhaust memory", test_declared_size_cannot_exhaust_memory},

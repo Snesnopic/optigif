@@ -102,9 +102,10 @@ OptimizeStats unoptimize(Stream& stream);
 /**
  * @brief Drops comments, plain text blocks and application extensions.
  *
- * The loop block is kept, because it is animation rather than metadata. This is a
- * policy and not an optimization: the pixels do not change either way, which is why the
- * tool never decides it on its own.
+ * The loop block (NETSCAPE2.0, or ANIMEXTS1.0, which browsers read the same way) is kept,
+ * because it is animation rather than metadata, and so is the ICC profile (ICCRGBG1), which
+ * changes how the colours look. This is a policy and not an optimization: the pixels do not
+ * change either way, which is why the tool never decides it on its own.
  *
  * @param stream The model to strip.
  * @return How many bytes the removed blocks occupied.

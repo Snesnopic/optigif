@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 931 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 936 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -124,6 +124,7 @@ optigif [options] <input.gif> [output.gif]
                       machine has
                       (default 1; the output is identical whatever you pick)
       --strip         drop comments and application metadata, keep the loop block
+                      and the ICC profile
   -x, --exhaustive N  search the parse itself with a beam N wide
       --lookahead N   try N match lengths per token instead of only the longest
   -b, --best          try the settings that win on some files and lose on others,
@@ -242,7 +243,8 @@ only progressive display over a slow link. That is a rendering-level change, so 
 never happens at `--level l1`.
 
 **Metadata removal is a policy, not an optimization.** `--strip` drops comments and
-application blocks, keeping the loop block, which is animation rather than metadata.
+application blocks, keeping the loop block, which is animation rather than metadata, and
+the ICC profile, which changes how the colours look.
 One file in the corpus carries 3966 bytes of XMP; nothing about the picture changes
 either way, so the tool does not decide this on its own.
 

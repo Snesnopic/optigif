@@ -32,6 +32,7 @@ void usage() {
         "      --keep-interlace  keep interlacing; it is dropped by default because it\n"
         "                    costs size and only buys progressive display over a slow link\n"
         "      --strip       drop comments and application metadata, keep the loop block\n"
+        "                    and the ICC profile\n"
         "  -i, --info        report structure and diagnostics, write nothing\n"
         "  -c, --copy        copy the lzw data instead of re-encoding it\n"
         "      --careful     take the code size from the palette, not from the pixels\n"

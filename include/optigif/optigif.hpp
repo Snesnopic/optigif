@@ -31,7 +31,7 @@ struct Options {
     /// the animation plays the same. Asking for L1 with @ref restructure on is refused.
     Lossless level = Lossless::Rendering;
 
-    bool strip_metadata = false;   ///< Drop comments and application blocks, keep the loop block.
+    bool strip_metadata = false;   ///< Drop comments and application blocks, keep the loop block and ICC profile.
     bool unoptimize = false;       ///< Expand every frame back to full screen first.
     bool restructure = false;      ///< Crop frames, pick disposal and transparency, rebuild palettes.
     bool search_restarts = false;  ///< Search the LZW restart points instead of guessing them.
