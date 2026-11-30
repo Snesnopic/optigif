@@ -165,16 +165,13 @@ Result recompress_stream(Stream& stream, std::vector<uint8_t>& output, const Opt
         if (!stats.skipped.empty()) result.restructure_note = stats.skipped;
     }
 
-    // restructuring can lose on some inputs, so the plain encode is kept as a floor
+    // restructuring can lose on some inputs, so the plain stream is kept as a floor
     std::vector<uint8_t> fallback;
     bool reuse_optimizer_bytes = false;
     EncodeMemo memo;
+    std::optional<Stream> plain;
     if (restructure) {
-        Stream plain = stream;
-        if (!options.copy_lzw) encode_frames(plain, options);
-        WriteOptions plain_write;
-        plain_write.reblock_lzw = options.reblock_lzw;
-        fallback = write_gif(plain, plain_write);
+        plain = stream;
 
         OptimizeOptions optimize_options;
         optimize_options.level = options.level;
@@ -210,6 +207,21 @@ Result recompress_stream(Stream& stream, std::vector<uint8_t>& output, const Opt
     WriteOptions write_options;
     write_options.reblock_lzw = options.reblock_lzw;
     auto bytes = write_gif(stream, write_options);
+    if (plain) {
+        Options greedy = options;
+        greedy.search_restarts = false;
+        greedy.search_parse = false;
+        if (!options.copy_lzw) encode_frames(*plain, greedy);
+        fallback = write_gif(*plain, write_options);
+        // the floor rarely wins and searching it costs as much as searching the result, so it
+        // is searched only when even its greedy encoding is not larger. on the corpus and a
+        // 60 file sample that lost no byte and halved the time of -s
+        const bool searching = options.search_restarts || options.search_parse;
+        if (searching && !options.copy_lzw && fallback.size() <= bytes.size()) {
+            encode_frames(*plain, options);
+            fallback = write_gif(*plain, write_options);
+        }
+    }
     if (!fallback.empty() && fallback.size() < bytes.size()) {
         bytes = std::move(fallback);
         result.restructured = false;

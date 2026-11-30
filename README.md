@@ -54,24 +54,24 @@ Machine: Apple M2 Pro, 10 cores, Release.
 | `--copy` (container rewrite only) | 31 622 906 B | −0.01 %      | 0.1 s                  |
 | default (re-encode LZW)           | 30 798 920 B | −2.62 %      | 1.6 s                  |
 | `gifsicle -O3`, for reference     | 29 082 967 B | −8.04 %      | 4.8 s                  |
-| `-O --strip`                      | 29 010 720 B | **−8.27 %**  | 6.8 s, 3.8 s at `-j 0` |
-| `-O --strip --lookahead 4`        | 28 989 881 B | **−8.34 %**  | 29.7 s                 |
-| `-O -s --strip -j 0`              | 27 859 256 B | **−11.91 %** | 1.8 min                |
+| `-O --strip`                      | 29 019 096 B | **−8.24 %**  | 6.6 s, 3.9 s at `-j 0` |
+| `-O --strip --lookahead 4`        | 28 979 355 B | **−8.37 %**  | 55.3 s                 |
+| `-O -s --strip -j 0`              | 27 867 632 B | **−11.88 %** | 1.0 min                |
 
 Single threaded, which is how a consumer with its own thread pool has to run it, the
 restart search trades size for time through `--alignment` on a curve worth knowing:
 
 | alignment     | vs original | time, one thread |
 |---------------|-------------|------------------|
-| 2560          | −11.03 %    | 47.6 s           |
-| 1280          | −11.24 %    | 86.5 s           |
-| 640           | −11.51 %    | 164.1 s          |
-| 320           | −11.80 %    | 320.1 s          |
-| 160 (default) | −11.91 %    | 633.6 s          |
+| 2560          | −11.00 %    | 28.2 s           |
+| 1280          | −11.21 %    | 49.0 s           |
+| 640           | −11.49 %    | 86.6 s           |
+| 320           | −11.77 %    | 162.9 s          |
+| 160 (default) | −11.88 %    | 315.9 s          |
 
 On the 29-file subset where the established pipeline can finish at all, gifsicle piped
 into flexiGIF gives −11.43 % and spends about 737 s inside flexiGIF; `-O -s --strip` on
-one thread gives **−12.94 % in 28.7 s**. On the whole corpus that pipeline does not finish, so −11.91 % is
+one thread gives **−12.71 % in 13.5 s**. On the whole corpus that pipeline does not finish, so −11.88 % is
 a number that did not previously exist.
 
 `bench/report.py` re-derives this table and checks every output with `gifdiff`. Sizes
@@ -269,7 +269,14 @@ stream, its pixels no longer describe the same image the file carries, so the or
 bytes are copied through instead.
 
 **`-O` can never make a file larger.** Restructuring loses on some inputs, so the plain
-recompression is computed as well and the smaller of the two is written.
+recompression is computed as well and the smaller of the two is written. With a search
+on, that floor is encoded greedily first and searched only when even that is not larger
+than the searched result: searching it costs as much as searching the result, for a
+stream that almost never wins. This gives up one guarantee, that `-O -s` is never larger
+than `-s` alone, which still held on every file measured: the 51 of the corpus and 60 of
+a wider sample come out byte-identical to always searching the floor. On one thread at
+`--alignment 640` it takes `-O -s --strip` from 168.9 to 88.5 s, with `-x 16` from 599 to
+333 s and with `-x 64` from 2047 to 1032 s.
 
 **There is no exhaustive mode, and there cannot be.** `-x` searches the parse itself,
 keeping several ways of having reached each position with the dictionary each one
