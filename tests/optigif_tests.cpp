@@ -741,6 +741,56 @@ void test_strip_keeps_what_changes_the_look() {
     check(removed == 3 + 12 + 5 + 3 + 3, "only xmp and the comment are counted as removed");
 }
 
+void test_a_skipped_restructure_leaves_the_stream_alone() {
+    // frame 0 paints each of 256 colours twice from its own table and frame 1, with another
+    // table, four new pixels at opposite corners: no shared table fits, and frame 1 still
+    // shows all 256 old colours next to its 4 new ones, cropped or full screen. the optimizer
+    // gave up there after rebuilding the frames, and the half rebuilt stream was written out
+    Stream s;
+    s.screen_width = 32;
+    s.screen_height = 16;
+    Frame a = make_frame(32, 16, [](uint16_t x, uint16_t y) { return static_cast<uint8_t>(y * 32 + x); });
+    Frame b = make_frame(32, 16, [](uint16_t x, uint16_t y) -> uint8_t {
+        if (y == 0 && x < 2) return static_cast<uint8_t>(x);
+        if (y == 15 && x >= 30) return static_cast<uint8_t>(x - 28);
+        return 255;
+    });
+    a.local.emplace();
+    b.local.emplace();
+    for (unsigned i = 0; i < 256; ++i) {
+        a.local->colors.push_back({static_cast<uint8_t>(i), 0, 0});
+        b.local->colors.push_back({0, static_cast<uint8_t>(i), 1});
+    }
+    b.transparent = 255;
+    b.has_gce = true;
+    s.frames = {a, b};
+    for (auto& f : s.frames) encode_frame(f, effective_palette_size(f, s));
+    const auto original = write_gif(s);
+    auto read = read_gif(original);
+    check(read.ok, "the two table stream reads");
+
+    for (const bool expand : {false, true}) {
+        Stream stream = read.stream;
+        const auto stats = expand ? unoptimize(stream) : optimize(stream);
+        const std::string what = expand ? "unoptimize" : "optimize";
+        check(!stats.skipped.empty(), what + " gives up on the overflowing frame");
+        check(write_gif(stream) == write_gif(read.stream), what + " leaves the stream as it was");
+    }
+
+    Options plain;
+    Options restructure;
+    restructure.restructure = true;
+    Options expand;
+    expand.unoptimize = true;
+    std::vector<uint8_t> want, got, expanded;
+    recompress(original, want, plain);
+    const auto result = recompress(original, got, restructure);
+    recompress(original, expanded, expand);
+    check(result.ok && !result.restructured, "the pipeline reports the restructure as skipped");
+    check(got == want, "a skipped -O writes what plain recompression writes");
+    check(expanded == want, "a skipped -u writes what plain recompression writes");
+}
+
 void test_level_l1_refuses_to_restructure() {
     auto f = make_frame(16, 16, [](uint16_t x, uint16_t) { return static_cast<uint8_t>(x % 4); });
     Stream s = make_stream({f});
@@ -814,6 +864,7 @@ int main(int argc, char** argv) {
         {"local palette when it pays", test_local_palette_when_it_pays},
         {"unoptimize", test_unoptimize_expands_frames},
         {"strip keeps what changes the look", test_strip_keeps_what_changes_the_look},
+        {"skipped restructure leaves the stream alone", test_a_skipped_restructure_leaves_the_stream_alone},
         {"level l1", test_level_l1_refuses_to_restructure},
         {"public api", test_public_api},
         {"searches together keep the smallest", test_searches_together_keep_the_smallest},

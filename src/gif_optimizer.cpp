@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <optional>
 #include <unordered_map>
+#include <utility>
 
 #include "gif_parallel.hpp"
 #include "optigif/gif_encoder.hpp"
@@ -84,6 +86,10 @@ public:
 
         width_ = stream_.screen_width;
         height_ = stream_.screen_height;
+        // the palette can still turn out not to fit after the frames have been rebuilt, and a
+        // skipped stream has to come back as the caller passed it in
+        original_global_ = stream_.global;
+        original_background_ = stream_.background;
         lift_frames();
         choose_disposals();
         build_frames();
@@ -97,15 +103,31 @@ public:
         greedy_index_.resize(stream_.frames.size());
         lone_index_.resize(stream_.frames.size());
         assign_palettes();
-        if (stats_.skipped.empty()) choose_variants();
-        if (stats_.skipped.empty() && options_.local_palettes) choose_local_palettes();
-        if (stats_.skipped.empty()) keep_background_transparent();
+        if (!stats_.skipped.empty()) return restore();
+        // nothing past this point can give up
+        original_frames_.clear();
+        original_frames_.shrink_to_fit();
+        choose_variants();
+        if (options_.local_palettes) choose_local_palettes();
+        keep_background_transparent();
 
         for (const auto& f : stream_.frames) stats_.pixels_after += f.pixel_count();
         return stats_;
     }
 
 private:
+    OptimizeStats restore() {
+        stream_.frames = std::move(original_frames_);
+        stream_.global = std::move(original_global_);
+        stream_.background = original_background_;
+        OptimizeStats stats;
+        stats.frames_before = stats_.frames_before;
+        stats.pixels_before = stats_.pixels_before;
+        stats.colors_before = stats_.colors_before;
+        stats.skipped = std::move(stats_.skipped);
+        return stats;
+    }
+
     const char* refuse() {
         if (options_.level == Lossless::Structure) return "structure level forbids restructuring";
         if (stream_.frames.empty()) return "no frames";
@@ -261,6 +283,11 @@ private:
 
         for (std::size_t i = 0; i < stream_.frames.size(); ++i) {
             Frame frame = stream_.frames[i];
+            // the variant that wins replaces both, and until then the originals are kept
+            frame.pixels.clear();
+            frame.pixels.shrink_to_fit();
+            frame.lzw.clear();
+            frame.lzw.shrink_to_fit();
             const std::vector<uint16_t> target = walker.advance(i);
 
             Rect rect = options_.crop_frames ? bounding_box(canvas, target, width_, height_)
@@ -370,7 +397,6 @@ private:
             frame.has_gce = frame.has_gce || frame.disposal != Disposal::None || wants_transparency ||
                             frame.delay != 0;
             frame.interlaced = options_.deinterlace ? false : frame.interlaced;
-            frame.lzw.clear();
             frame.block_sizes.clear();
             frame.local.reset();
             frame.transparent =
@@ -392,7 +418,7 @@ private:
             greedy_masks_.push_back(std::move(greedy_mask));
             lone_masks_.push_back(std::move(lone_mask));
         }
-        stream_.frames = std::move(out);
+        original_frames_ = std::exchange(stream_.frames, std::move(out));
     }
 
     // a frame that paints nothing new only exists to hold a delay, which the frame
@@ -768,6 +794,9 @@ private:
     unsigned width_ = 0, height_ = 0;
     uint16_t background_id_ = kTransparent;
     std::vector<std::vector<uint16_t>> lifted_;
+    std::vector<Frame> original_frames_;
+    std::optional<Colormap> original_global_;
+    uint8_t original_background_ = 0;
     std::vector<std::vector<uint16_t>> new_pixels_;
     std::vector<std::vector<bool>> transparent_masks_;
     std::vector<std::vector<uint8_t>> plain_index_;

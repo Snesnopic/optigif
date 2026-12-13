@@ -191,17 +191,20 @@ Result recompress_stream(Stream& stream, std::vector<uint8_t>& output, const Opt
                 return encoded;
             };
         const auto stats = optimize(stream, optimize_options);
-        if (!stats.skipped.empty())
+        if (!stats.skipped.empty()) {
             result.restructure_note = stats.skipped;
-        else
+            // a skipped stream comes back untouched, so it is the floor itself
+            plain.reset();
+        } else {
             result.restructured = true;
+        }
         // choosing between the transparency variants meant encoding them, so the winner
         // already carries the bytes this stream writes; only a search can still beat them
         reuse_optimizer_bytes =
             stats.frames_encoded && !options.search_restarts && !options.search_parse;
     }
 
-    if ((!options.copy_lzw || restructure) && !reuse_optimizer_bytes)
+    if ((!options.copy_lzw || result.restructured) && !reuse_optimizer_bytes)
         encode_frames(stream, options, &memo);
 
     WriteOptions write_options;

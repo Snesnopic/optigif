@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 940 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 948 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -264,6 +264,20 @@ the two disagree about when the code width grows and the stream desynchronises a
 thousand pixels later. This cost two corrupt files before it was found, and the same
 latent bug was in the greedy encoder.
 
+**A restructure that gives up leaves the stream as it was.** The optimizer can only find
+out that a frame needs more than 256 colours after it has rebuilt the frames, and it used
+to return there with the stream half rewritten: new geometry and tables over the old
+indices. The pipeline wrote that out, and since it was smaller than the plain
+recompression it won. On `iss634.gif` from Pillow's test images, 42 frames with a table
+each, `-O` wrote 107 KB and `-u` 205 KB that decoded to different pixels on every frame,
+with exit code 0. The original frames, table and background are now kept until the
+palettes are assigned and put back if the optimizer gives up, so the file comes out as
+the plain recompression would write it. A test builds two frames that overflow the same
+way and checks `optimize`, `unoptimize` and the whole pipeline; on the code before it
+fails. Keeping the originals costs no memory, because the copies of the old pixels and
+LZW bytes that every rebuilt frame used to carry are freed instead: the peak on the
+longest animation in the corpus went from 321–334 MB to 279–293 MB.
+
 **A damaged frame is never re-encoded.** If the decoder had to repair a frame's LZW
 stream, its pixels no longer describe the same image the file carries, so the original
 bytes are copied through instead.
@@ -359,6 +373,10 @@ pixel. That took the optimizer's peak from 17 to 9 bytes per pixel, 511 MB down 
   not place dictionary restarts itself (with `-s` each frame keeps the smaller of the
   two), and its cost grows with the beam. At `-x 64` a 5 KB
   file takes 1.3 s; what remains is the search itself, not overhead.
+* **A frame whose box needs more than 256 colours is not restructured**: the file is
+  recompressed as it is. On `iss634.gif` that gives 237 KB where `gifsicle -O3` gives
+  210 KB, with tables of 128 entries per frame. None of the 120 other files at hand
+  reaches this case.
 * **The restart search is O(n²/alignment)**; parallelism made it practical, not cheap.
 * About 7 KB of residual on one 475-frame animation, now below the corpus noise.
 * **No deadline and no memory ceiling in the API.** A caller handed a hostile file has
