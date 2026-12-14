@@ -741,11 +741,10 @@ void test_strip_keeps_what_changes_the_look() {
     check(removed == 3 + 12 + 5 + 3 + 3, "only xmp and the comment are counted as removed");
 }
 
-void test_a_skipped_restructure_leaves_the_stream_alone() {
-    // frame 0 paints each of 256 colours twice from its own table and frame 1, with another
-    // table, four new pixels at opposite corners: no shared table fits, and frame 1 still
-    // shows all 256 old colours next to its 4 new ones, cropped or full screen. the optimizer
-    // gave up there after rebuilding the frames, and the half rebuilt stream was written out
+// frame 0 paints each of 256 colours twice from its own table and frame 1, with another
+// table, four new pixels at opposite corners: no shared table fits, and frame 1 still shows
+// all 256 old colours next to its 4 new ones, cropped or full screen
+std::vector<uint8_t> two_tables_that_overflow() {
     Stream s;
     s.screen_width = 32;
     s.screen_height = 16;
@@ -765,30 +764,82 @@ void test_a_skipped_restructure_leaves_the_stream_alone() {
     b.has_gce = true;
     s.frames = {a, b};
     for (auto& f : s.frames) encode_frame(f, effective_palette_size(f, s));
-    const auto original = write_gif(s);
+    return write_gif(s);
+}
+
+void test_a_skipped_restructure_leaves_the_stream_alone() {
+    // without transparency the overflowing frame has no way out. the optimizer gave up there
+    // after rebuilding the frames, and the half rebuilt stream was written out
+    const auto original = two_tables_that_overflow();
     auto read = read_gif(original);
     check(read.ok, "the two table stream reads");
 
     for (const bool expand : {false, true}) {
         Stream stream = read.stream;
-        const auto stats = expand ? unoptimize(stream) : optimize(stream);
-        const std::string what = expand ? "unoptimize" : "optimize";
+        OptimizeOptions opaque;
+        opaque.use_transparency = false;
+        const auto stats = expand ? unoptimize(stream) : optimize(stream, opaque);
+        const std::string what = expand ? "unoptimize" : "optimize without transparency";
         check(!stats.skipped.empty(), what + " gives up on the overflowing frame");
         check(write_gif(stream) == write_gif(read.stream), what + " leaves the stream as it was");
     }
 
     Options plain;
-    Options restructure;
-    restructure.restructure = true;
     Options expand;
     expand.unoptimize = true;
-    std::vector<uint8_t> want, got, expanded;
+    std::vector<uint8_t> want, expanded;
     recompress(original, want, plain);
-    const auto result = recompress(original, got, restructure);
     recompress(original, expanded, expand);
-    check(result.ok && !result.restructured, "the pipeline reports the restructure as skipped");
-    check(got == want, "a skipped -O writes what plain recompression writes");
     check(expanded == want, "a skipped -u writes what plain recompression writes");
+}
+
+void test_unchanged_colours_go_transparent_when_a_table_runs_out() {
+    // the same two frames: the four changed pixels need four colours, and the 256 old ones
+    // under the box only need to show through
+    const auto original = two_tables_that_overflow();
+    const auto read = read_gif(original);
+    Stream stream = read.stream;
+    const auto stats = optimize(stream);
+    check(stats.skipped.empty(), "the optimizer fits the frame: " + stats.skipped);
+    check(stream.frames.size() == 2 && stream.frames[1].local && stream.frames[1].local->size() <= 8,
+          "frame 1 gets a table of a handful of entries");
+    check(render(stream) == render(read.stream), "and the animation renders the same");
+    Options restructure;
+    restructure.restructure = true;
+    std::vector<uint8_t> out;
+    const auto result = recompress(original, out, restructure);
+    const auto back = read_gif(out);
+    check(result.ok && result.restructured && back.ok && render(back.stream) == render(read.stream),
+          "the pipeline restructures it and the rendering holds");
+}
+
+void test_a_frame_without_room_for_transparency_goes_without() {
+    // frame 1 paints 256 colours of its own on every other pixel and frame 0's colour on the
+    // rest, where it was already: every colour is needed, transparency would be the 257th
+    // entry, and only made the frame smaller, so the frame does without it
+    Stream s;
+    s.screen_width = 32;
+    s.screen_height = 16;
+    Frame a = make_frame(32, 16, [](uint16_t x, uint16_t y) -> uint8_t {
+        return (x + y) % 2 ? static_cast<uint8_t>(1 + (y * 16 + x / 2) % 255) : 0;
+    });
+    Frame b = make_frame(32, 16, [](uint16_t x, uint16_t y) -> uint8_t {
+        return (x + y) % 2 ? static_cast<uint8_t>((y * 16 + x / 2) % 256) : 255;
+    });
+    a.local.emplace();
+    b.local.emplace();
+    for (unsigned i = 0; i < 256; ++i) {
+        a.local->colors.push_back({static_cast<uint8_t>(i), 0, 0});
+        b.local->colors.push_back({0, static_cast<uint8_t>(i), 1});
+    }
+    b.local->colors[255] = a.local->colors[0];
+    s.frames = {a, b};
+    for (auto& f : s.frames) encode_frame(f, effective_palette_size(f, s));
+    const auto read = read_gif(write_gif(s));
+    Stream stream = read.stream;
+    const auto stats = optimize(stream);
+    check(stats.skipped.empty(), "the optimizer does not give up: " + stats.skipped);
+    check(render(stream) == render(read.stream), "and the animation renders the same");
 }
 
 void test_level_l1_refuses_to_restructure() {
@@ -865,6 +916,8 @@ int main(int argc, char** argv) {
         {"unoptimize", test_unoptimize_expands_frames},
         {"strip keeps what changes the look", test_strip_keeps_what_changes_the_look},
         {"skipped restructure leaves the stream alone", test_a_skipped_restructure_leaves_the_stream_alone},
+        {"unchanged colours go transparent", test_unchanged_colours_go_transparent_when_a_table_runs_out},
+        {"a frame goes without transparency", test_a_frame_without_room_for_transparency_goes_without},
         {"level l1", test_level_l1_refuses_to_restructure},
         {"public api", test_public_api},
         {"searches together keep the smallest", test_searches_together_keep_the_smallest},

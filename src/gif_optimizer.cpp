@@ -280,6 +280,8 @@ private:
         greedy_masks_.reserve(stream_.frames.size());
         lone_masks_.clear();
         lone_masks_.reserve(stream_.frames.size());
+        same_masks_.clear();
+        same_masks_.reserve(stream_.frames.size());
 
         for (std::size_t i = 0; i < stream_.frames.size(); ++i) {
             Frame frame = stream_.frames[i];
@@ -417,6 +419,7 @@ private:
             transparent_masks_.push_back(std::move(transparent_mask));
             greedy_masks_.push_back(std::move(greedy_mask));
             lone_masks_.push_back(std::move(lone_mask));
+            same_masks_.emplace_back(same.begin(), same.end());
         }
         original_frames_ = std::exchange(stream_.frames, std::move(out));
     }
@@ -438,6 +441,7 @@ private:
             transparent_masks_.erase(transparent_masks_.begin() + static_cast<std::ptrdiff_t>(i));
             greedy_masks_.erase(greedy_masks_.begin() + static_cast<std::ptrdiff_t>(i));
             lone_masks_.erase(lone_masks_.begin() + static_cast<std::ptrdiff_t>(i));
+            same_masks_.erase(same_masks_.begin() + static_cast<std::ptrdiff_t>(i));
             frame_needs_transparency_.erase(frame_needs_transparency_.begin() +
                                             static_cast<std::ptrdiff_t>(i));
             paints_nothing_.erase(paints_nothing_.begin() + static_cast<std::ptrdiff_t>(i));
@@ -569,27 +573,57 @@ private:
         stream_.background = 0;
         for (std::size_t i = 0; i < new_pixels_.size(); ++i) {
             Frame& f = stream_.frames[i];
+            // bit 1: the box shows the colour, bit 2: a pixel that changes shows it
+            std::vector<uint8_t> shown(space_.colors.size(), 0);
+            std::size_t all = 0;
+            std::size_t changed = 0;
+            const auto& pixels = new_pixels_[i];
+            const auto& same = same_masks_[i];
+            for (std::size_t p = 0; p < pixels.size(); ++p) {
+                const uint16_t v = pixels[p];
+                if (v == kTransparent) continue;
+                if (!(shown[v] & 1)) {
+                    shown[v] |= 1;
+                    ++all;
+                }
+                if (!same[p] && !(shown[v] & 2)) {
+                    shown[v] |= 2;
+                    ++changed;
+                }
+            }
+            bool narrow = false;
+            if (all + (f.transparent >= 0 ? 1 : 0) > 256) {
+                if (options_.use_transparency && changed + 1 <= 256) {
+                    // a colour only unchanged pixels show can go transparent, since the
+                    // canvas under them already has it: that is how gifsicle fits the frame
+                    narrow = true;
+                    f.transparent = 0;
+                    frame_needs_transparency_[i] = 1;
+                    stats_.transparency_used = true;
+                } else if (all <= 256 && !frame_needs_transparency_[i]) {
+                    // only the transparent slot does not fit, and this frame can do without
+                    f.transparent = -1;
+                    transparent_masks_[i].clear();
+                    greedy_masks_[i].clear();
+                    lone_masks_[i].clear();
+                } else {
+                    stats_.skipped = "a frame needed more than 256 colors";
+                    return;
+                }
+            }
             std::unordered_map<uint16_t, uint8_t> index_of;
             Colormap map;
             if (f.transparent >= 0) map.colors.push_back(Color{});
-            bool overflow = false;
             map_variants(i, 0, [&](uint16_t v) -> uint8_t {
+                if (narrow && !(shown[v] & 2)) return 0;
                 auto it = index_of.find(v);
                 if (it == index_of.end()) {
-                    if (map.colors.size() >= 256) {
-                        overflow = true;
-                        return 0;
-                    }
                     const auto slot = static_cast<uint8_t>(map.colors.size());
                     map.colors.push_back(space_.colors[v]);
                     it = index_of.emplace(v, slot).first;
                 }
                 return it->second;
             });
-            if (overflow) {
-                stats_.skipped = "a frame needed more than 256 colors";
-                return;
-            }
             f.local = std::move(map);
         }
     }
@@ -804,6 +838,7 @@ private:
     std::vector<std::vector<bool>> greedy_masks_;
     std::vector<std::vector<uint8_t>> greedy_index_;
     std::vector<std::vector<bool>> lone_masks_;
+    std::vector<std::vector<bool>> same_masks_;
     std::vector<std::vector<uint8_t>> lone_index_;
     std::vector<uint8_t> frame_needs_transparency_;
     std::vector<uint8_t> paints_nothing_;

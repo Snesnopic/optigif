@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 948 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 952 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -278,6 +278,18 @@ fails. Keeping the originals costs no memory, because the copies of the old pixe
 LZW bytes that every rebuilt frame used to carry are freed instead: the peak on the
 longest animation in the corpus went from 321–334 MB to 279–293 MB.
 
+**A frame that runs out of table entries lets its unchanged colours go transparent.**
+When every frame needs a table of its own, a frame's box can show more than 256 colours:
+the ones it paints, and the old ones under it that it leaves alone. A pixel that does not
+change shows the canvas when it is transparent, and the canvas already has its colour, so
+a colour that only unchanged pixels show needs no entry at all: that is what gifsicle
+does, and now so does optigif. A frame that only lacks room for the transparent entry,
+and uses transparency just to compress better, goes without it instead. Before, either
+case made the optimizer give up on the whole file: `iss634.gif` came out at 236 980 B,
+where `gifsicle -O3` makes 210 436 B. Now `-O` makes 211 218 B and `-O -s` 205 197 B, both
+rendering-identical. Only a frame that changes 256 colours and still needs transparency
+is left without a way out, and then the file is recompressed as it is.
+
 **A damaged frame is never re-encoded.** If the decoder had to repair a frame's LZW
 stream, its pixels no longer describe the same image the file carries, so the original
 bytes are copied through instead.
@@ -373,10 +385,6 @@ pixel. That took the optimizer's peak from 17 to 9 bytes per pixel, 511 MB down 
   not place dictionary restarts itself (with `-s` each frame keeps the smaller of the
   two), and its cost grows with the beam. At `-x 64` a 5 KB
   file takes 1.3 s; what remains is the search itself, not overhead.
-* **A frame whose box needs more than 256 colours is not restructured**: the file is
-  recompressed as it is. On `iss634.gif` that gives 237 KB where `gifsicle -O3` gives
-  210 KB, with tables of 128 entries per frame. None of the 120 other files at hand
-  reaches this case.
 * **The restart search is O(n²/alignment)**; parallelism made it practical, not cheap.
 * About 7 KB of residual on one 475-frame animation, now below the corpus noise.
 * **No deadline and no memory ceiling in the API.** A caller handed a hostile file has
