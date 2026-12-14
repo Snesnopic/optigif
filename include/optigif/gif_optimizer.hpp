@@ -78,6 +78,7 @@ struct OptimizeStats {
     bool transparency_used = false;  ///< At least one frame shows the canvas through.
     bool local_colormaps = false;    ///< The colours did not fit one shared table.
     std::size_t local_palettes_chosen = 0;  ///< Frames given a smaller table of their own.
+    std::size_t global_table_frames = 0;    ///< Frames that use a global table instead of their own.
 
     /// Every frame already carries the LZW bytes of the variant that won, encoded with
     /// OptimizeOptions::encode. A caller using those same options can write the stream

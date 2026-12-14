@@ -801,7 +801,7 @@ void test_unchanged_colours_go_transparent_when_a_table_runs_out() {
     Stream stream = read.stream;
     const auto stats = optimize(stream);
     check(stats.skipped.empty(), "the optimizer fits the frame: " + stats.skipped);
-    check(stream.frames.size() == 2 && stream.frames[1].local && stream.frames[1].local->size() <= 8,
+    check(stream.frames.size() == 2 && effective_palette_size(stream.frames[1], stream) <= 8,
           "frame 1 gets a table of a handful of entries");
     check(render(stream) == render(read.stream), "and the animation renders the same");
     Options restructure;
@@ -811,6 +811,35 @@ void test_unchanged_colours_go_transparent_when_a_table_runs_out() {
     const auto back = read_gif(out);
     check(result.ok && result.restructured && back.ok && render(back.stream) == render(read.stream),
           "the pipeline restructures it and the rendering holds");
+}
+
+void test_frames_with_the_same_colours_share_the_global_table() {
+    // 200 red shades, then 200 green ones over every pixel, then the reds again: 400
+    // colours need tables per frame, but the first and the last frame need the same one
+    Stream s;
+    s.screen_width = 16;
+    s.screen_height = 16;
+    auto shades = [](uint16_t x, uint16_t y) { return static_cast<uint8_t>((y * 16 + x) % 200); };
+    Frame a = make_frame(16, 16, shades);
+    Frame b = make_frame(16, 16, shades);
+    Frame c = make_frame(16, 16, shades);
+    a.local.emplace();
+    b.local.emplace();
+    for (unsigned i = 0; i < 200; ++i) {
+        a.local->colors.push_back({static_cast<uint8_t>(i), 0, 0});
+        b.local->colors.push_back({0, static_cast<uint8_t>(i), 1});
+    }
+    c.local = a.local;
+    s.frames = {a, b, c};
+    for (auto& f : s.frames) encode_frame(f, effective_palette_size(f, s));
+    const auto read = read_gif(write_gif(s));
+    Stream stream = read.stream;
+    const auto stats = optimize(stream);
+    check(stats.skipped.empty() && stats.local_colormaps, "the colours need tables per frame");
+    check(stats.global_table_frames == 2 && !stream.frames[0].local && stream.frames[1].local &&
+              !stream.frames[2].local,
+          "the first and the last frame use the global table");
+    check(render(stream) == render(read.stream), "and the animation renders the same");
 }
 
 void test_a_frame_without_room_for_transparency_goes_without() {
@@ -918,6 +947,7 @@ int main(int argc, char** argv) {
         {"skipped restructure leaves the stream alone", test_a_skipped_restructure_leaves_the_stream_alone},
         {"unchanged colours go transparent", test_unchanged_colours_go_transparent_when_a_table_runs_out},
         {"a frame goes without transparency", test_a_frame_without_room_for_transparency_goes_without},
+        {"frames share the global table", test_frames_with_the_same_colours_share_the_global_table},
         {"level l1", test_level_l1_refuses_to_restructure},
         {"public api", test_public_api},
         {"searches together keep the smallest", test_searches_together_keep_the_smallest},

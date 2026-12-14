@@ -109,6 +109,7 @@ public:
         original_frames_.shrink_to_fit();
         choose_variants();
         if (options_.local_palettes) choose_local_palettes();
+        if (stats_.local_colormaps) share_global_table();
         keep_background_transparent();
 
         for (const auto& f : stream_.frames) stats_.pixels_after += f.pixel_count();
@@ -789,6 +790,149 @@ private:
             // those bytes came from the trial encoder, not from the greedy one with `encode`
             if (trial_encoder) stats_.frames_encoded = false;
         }
+    }
+
+    // gifsicle fills the global table even when every frame needs a table of its own, and
+    // lets the frames whose colours are all there use it. here a frame joins only when its
+    // final table is just as wide, so its indices are a relabelling and its data keeps its
+    // length: the table it stops carrying is pure saving
+    void share_global_table() {
+        const std::size_t n = stream_.frames.size();
+        auto width = [](std::size_t entries) {
+            return std::bit_ceil(std::max<std::size_t>(entries, 2));
+        };
+        auto id_of = [&](Color c) {
+            const uint32_t key = (static_cast<uint32_t>(c.r) << 16) |
+                                 (static_cast<uint32_t>(c.g) << 8) | static_cast<uint32_t>(c.b);
+            return space_.lookup.at(key);
+        };
+        std::vector<std::vector<uint16_t>> own(n);
+        std::vector<std::size_t> alone(n, 0);
+        std::vector<uint8_t> slot(n, 0);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Frame& f = stream_.frames[i];
+            if (!f.local || f.pixels.empty()) continue;
+            std::array<uint8_t, 256> used{};
+            for (const uint8_t p : f.pixels) used[p] = 1;
+            for (std::size_t k = 0; k < f.local->size(); ++k)
+                if (used[k] && static_cast<int>(k) != f.transparent)
+                    own[i].push_back(id_of(f.local->colors[k]));
+            std::sort(own[i].begin(), own[i].end());
+            own[i].erase(std::unique(own[i].begin(), own[i].end()), own[i].end());
+            alone[i] = width(f.local->size());
+            // the first frame may still have to declare a transparent index afterwards
+            slot[i] = f.transparent >= 0 || (i == 0 && background_id_ == kTransparent);
+        }
+
+        std::vector<uint8_t> in_table(space_.colors.size(), 0);
+        auto missing = [&](const std::vector<uint16_t>& from) {
+            std::size_t count = 0;
+            for (const uint16_t v : from) count += in_table[v] ? 0 : 1;
+            return count;
+        };
+        const std::size_t now = 3 * width(stream_.global ? stream_.global->size() : 0);
+        std::size_t best_saving = 0;
+        std::vector<uint16_t> best_colors;
+        std::vector<uint8_t> best_frames;
+        bool best_spare = false;
+        std::vector<std::size_t> order;
+        std::vector<std::size_t> extra(n, 0);
+        std::vector<uint16_t> colors;
+        // every seed costs a pass over all frames, so long animations try a spread of them
+        constexpr std::size_t kSeeds = 64;
+        const std::size_t seeds = std::min(n, kSeeds);
+        for (std::size_t k = 0; k < seeds; ++k) {
+            const std::size_t seed = k * n / seeds;
+            const std::size_t room = alone[seed];
+            for (const uint16_t v : colors) in_table[v] = 0;
+            colors = own[seed];
+            if (room == 0) continue;
+            if (background_id_ != kTransparent &&
+                !std::binary_search(colors.begin(), colors.end(), background_id_))
+                colors.push_back(background_id_);
+            for (const uint16_t v : colors) in_table[v] = 1;
+            if (colors.size() > room) continue;
+            // the frames that bring the fewest new colours go first
+            order.clear();
+            for (std::size_t j = 0; j < n; ++j)
+                if (j != seed && alone[j] == room) {
+                    order.push_back(j);
+                    extra[j] = missing(own[j]);
+                }
+            std::stable_sort(order.begin(), order.end(),
+                             [&](std::size_t a, std::size_t b) { return extra[a] < extra[b]; });
+            for (const std::size_t j : order) {
+                if (colors.size() + missing(own[j]) > room) continue;
+                for (const uint16_t v : own[j])
+                    if (!in_table[v]) {
+                        in_table[v] = 1;
+                        colors.push_back(v);
+                    }
+            }
+            // a frame that paints every colour and needs transparency takes a spare entry
+            std::vector<uint8_t> frames(n, 0);
+            bool spare = false;
+            std::size_t saved = 0;
+            for (std::size_t j = 0; j < n; ++j) {
+                if (alone[j] != room || missing(own[j]) != 0) continue;
+                if (slot[j] && own[j].size() == colors.size()) {
+                    if (colors.size() + 1 > room) continue;
+                    spare = true;
+                }
+                frames[j] = 1;
+                saved += 3 * alone[j];
+            }
+            const std::size_t cost = 3 * width(colors.size() + (spare ? 1 : 0));
+            if (saved + now <= cost || saved + now - cost <= best_saving) continue;
+            best_saving = saved + now - cost;
+            best_colors = colors;
+            best_frames = std::move(frames);
+            best_spare = spare;
+        }
+        if (best_saving == 0) return;
+
+        std::vector<int> to_global(space_.colors.size(), -1);
+        Colormap global;
+        for (const uint16_t v : best_colors) {
+            to_global[v] = static_cast<int>(global.colors.size());
+            global.colors.push_back(space_.colors[v]);
+        }
+        if (best_spare) global.colors.push_back(Color{});
+        const unsigned palette = static_cast<unsigned>(width(global.colors.size()));
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!best_frames[i]) continue;
+            Frame& f = stream_.frames[i];
+            std::array<uint8_t, 256> used{};
+            for (const uint8_t p : f.pixels) used[p] = 1;
+            std::array<int, 256> remap{};
+            remap.fill(-1);
+            for (std::size_t k = 0; k < f.local->size(); ++k)
+                if (used[k] && static_cast<int>(k) != f.transparent)
+                    remap[k] = to_global[id_of(f.local->colors[k])];
+            if (f.transparent >= 0) {
+                // any index the frame never paints carries its transparency
+                int free_index = best_spare ? static_cast<int>(global.colors.size()) - 1 : -1;
+                for (const uint16_t v : best_colors)
+                    if (!std::binary_search(own[i].begin(), own[i].end(), v)) {
+                        free_index = to_global[v];
+                        break;
+                    }
+                remap[static_cast<std::size_t>(f.transparent)] = free_index;
+                f.transparent = free_index;
+            }
+            for (uint8_t& p : f.pixels) p = static_cast<uint8_t>(remap[p]);
+            f.local.reset();
+            if (stats_.frames_encoded) {
+                EncodeResult encoded =
+                    encode_lzw(f.pixels, f.width, f.height, f.interlaced, palette, options_.encode);
+                f.lzw = std::move(encoded.lzw);
+                f.lzw_min_code_size = encoded.min_code_size;
+            }
+            ++stats_.global_table_frames;
+        }
+        stream_.global = std::move(global);
+        stream_.background =
+            background_id_ == kTransparent ? 0 : static_cast<uint8_t>(to_global[background_id_]);
     }
 
     // a viewer only reads the background as transparent when the first frame declares a

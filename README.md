@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 952 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 955 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -286,9 +286,16 @@ a colour that only unchanged pixels show needs no entry at all: that is what gif
 does, and now so does optigif. A frame that only lacks room for the transparent entry,
 and uses transparency just to compress better, goes without it instead. Before, either
 case made the optimizer give up on the whole file: `iss634.gif` came out at 236 980 B,
-where `gifsicle -O3` makes 210 436 B. Now `-O` makes 211 218 B and `-O -s` 205 197 B, both
-rendering-identical. Only a frame that changes 256 colours and still needs transparency
-is left without a way out, and then the file is recompressed as it is.
+where `gifsicle -O3` makes 210 436 B. Only a frame that changes 256 colours and still
+needs transparency is left without a way out, and then the file is recompressed as it is.
+
+**Frames with tables of their own can still share the global one.** When the colours
+need a table per frame, the global table used to hold only the background. Now it takes
+the colours of a group of frames whose final tables are just as wide and fit inside it
+together, and those frames drop their own: their indices are only relabelled, so their
+data keeps its length and the table they stop carrying is all saving. On `iss634.gif` two
+frames share it, and `-O` makes 210 444 B, 8 B from `gifsicle -O3`, and `-O -s` 204 423 B,
+both rendering-identical.
 
 **A damaged frame is never re-encoded.** If the decoder had to repair a frame's LZW
 stream, its pixels no longer describe the same image the file carries, so the original
