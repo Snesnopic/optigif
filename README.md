@@ -89,7 +89,7 @@ are deterministic; timings mean nothing on a loaded machine.
 * **The same bytes come out on a big endian machine.** Built and run under s390x, the
   916 checks pass and all sixteen reference outputs hash identically to the ones an
   ARM64 little endian build produces, in `--copy` and in `-O -s --strip` alike.
-* 955 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
+* 1005 unit checks, run also under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer; two libFuzzer targets; a fuzz run and an external-consumer build on
   every push, across 11 platforms.
 
@@ -296,6 +296,12 @@ together, and those frames drop their own: their indices are only relabelled, so
 data keeps its length and the table they stop carrying is all saving. On `iss634.gif` two
 frames share it, and `-O` makes 210 444 B, 8 B from `gifsicle -O3`, and `-O -s` 204 423 B,
 both rendering-identical.
+
+**A repeated frame is merged only when the sum of the delays plays the same.** Chrome,
+Firefox and Safari show a delay of 0 or 1 hundredths for a tenth of a second. Two frames
+with delay 0 therefore stay up 200 ms, and one frame with their sum, 0, only 100 ms: no
+single delay plays like both, so the frame stays. `gifsicle` keeps it only when a delay
+is 0. `gifdiff -w` sums the delays as written and does not see the difference.
 
 **A damaged frame is never re-encoded.** If the decoder had to repair a frame's LZW
 stream, its pixels no longer describe the same image the file carries, so the original

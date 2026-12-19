@@ -488,6 +488,37 @@ std::vector<std::vector<Color>> render(const Stream& s) {
     return out;
 }
 
+void test_a_repeated_frame_merges_only_when_the_sum_plays_the_same() {
+    // browsers show a delay of 0 or 1 hundredths for 10, so merging is only exact from 2 up
+    auto shown = [](unsigned delay) { return delay < 2 ? 10u : delay; };
+    const unsigned delays[] = {0, 1, 2, 3, 10};
+    for (const unsigned first : delays)
+        for (const unsigned second : delays) {
+            std::vector<Frame> frames;
+            for (int i = 0; i < 3; ++i) {
+                auto f = make_frame(8, 8, [&](uint16_t x, uint16_t y) -> uint8_t {
+                    return static_cast<uint8_t>(i < 2 ? (x + y) % 3 : (x * y) % 3);
+                });
+                f.delay = static_cast<uint16_t>(i == 0 ? first : i == 1 ? second : 10);
+                f.has_gce = true;
+                frames.push_back(std::move(f));
+            }
+            Stream stream = make_stream(frames);
+            const auto stats = optimize(stream);
+            const std::string what = std::to_string(first) + " and " + std::to_string(second);
+            const bool merges = first >= 2 && second >= 2;
+            check(stats.frames_dropped == (merges ? 1u : 0u), "frames merged for delays " + what);
+            unsigned raw = 0;
+            unsigned played = 0;
+            for (std::size_t i = 0; i + 1 < stream.frames.size(); ++i) {
+                raw += stream.frames[i].delay;
+                played += shown(stream.frames[i].delay);
+            }
+            check(raw == first + second && played == shown(first) + shown(second),
+                  "the picture stays up as long for delays " + what);
+        }
+}
+
 void test_optimizer_preserves_the_animation() {
     // a square sliding across a still background: cropping, transparency and frame
     // dropping all have something to do
@@ -939,6 +970,7 @@ int main(int argc, char** argv) {
         {"empty application block", test_reader_keeps_its_footing_on_an_empty_application_block},
         {"reader survives damage", test_reader_survives_damage},
         {"optimizer preserves the animation", test_optimizer_preserves_the_animation},
+        {"repeated frame delays", test_a_repeated_frame_merges_only_when_the_sum_plays_the_same},
         {"optimizer threads do not change the answer",
          test_optimizer_threads_do_not_change_the_answer},
         {"local palette when it pays", test_local_palette_when_it_pays},

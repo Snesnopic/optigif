@@ -42,7 +42,8 @@ struct OptimizeOptions {
     Lossless level = Lossless::Rendering;  ///< Restructuring needs Rendering; Structure refuses.
     bool crop_frames = true;               ///< Shrink each frame to the area that changes.
     bool use_transparency = true;          ///< Let unchanged pixels show the canvas through.
-    bool drop_redundant_frames = true;     ///< Drop frames that paint nothing, merging their delay.
+    bool drop_redundant_frames = true;     ///< Drop frames that paint nothing, merging their delay
+                                           ///< when both delays are at least 2 hundredths.
     bool prune_palettes = true;            ///< Rebuild palettes around the colours really used.
     bool local_palettes = true;            ///< Give a frame its own smaller table when that comes out smaller.
     bool deinterlace = false;              ///< Store rows in natural order rather than interlaced.

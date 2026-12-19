@@ -433,6 +433,9 @@ private:
             if (f.disposal != Disposal::None || stream_.frames[i - 1].disposal != Disposal::None)
                 continue;
             if (!paints_nothing_[i]) continue;
+            // browsers show a delay of 0 or 1 for a tenth of a second, so no single delay
+            // plays like two frames when either has one
+            if (stream_.frames[i - 1].delay < 2 || f.delay < 2) continue;
             const unsigned merged = stream_.frames[i - 1].delay + f.delay;
             if (merged > 0xFFFF) continue;
             stream_.frames[i - 1].delay = static_cast<uint16_t>(merged);
