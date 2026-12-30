@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(optigif VERSION 1.0.0 LANGUAGES C CXX)
+project(optigif VERSION 1.1.0 LANGUAGES C CXX)
 
 if(MSVC)
     # force static msvc runtime linkage (/mt for release, /mtd for debug)
