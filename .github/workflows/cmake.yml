@@ -129,3 +129,24 @@ jobs:
         with:
           name: ${{ matrix.asset_name }}
           path: build/optigif
+
+  no-arguments:
+    name: run without arguments (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --target optigif --parallel
+      - name: Run without arguments
+        shell: bash
+        run: |
+          bin=$(find build -type f \( -name optigif -o -name optigif.exe \) | head -n 1)
+          test -n "$bin"
+          "$bin" < /dev/null

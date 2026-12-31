@@ -78,6 +78,10 @@ void print_info(const optigif::Stream& s) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc < 2) {
+        usage();
+        return EXIT_SUCCESS;
+    }
     bool info = false;
     bool quiet = false;
     optigif::Options options;
